@@ -1,0 +1,25 @@
+{
+  "name": "gsm-bots-telegram",
+  "private": true,
+  "description": "The Telegram bots of the GSM project: one folder per bot, shared code in shared/.",
+  "workspaces": [
+    "shared",
+    "user-bot"
+  ],
+  "scripts": {
+    "typecheck": "tsc --noEmit -p shared && tsc --noEmit -p user-bot",
+    "lint": "eslint .",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "test": "bun test",
+    "check": "bun run typecheck && bun run lint && bun run format:check && bun run test"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.0",
+    "@types/bun": "^1.4.4",
+    "eslint": "^10.14.0",
+    "prettier": "^3.9.10",
+    "typescript": "~6.0.3",
+    "typescript-eslint": "^8.72.1"
+  }
+}

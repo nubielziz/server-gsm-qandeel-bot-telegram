@@ -1,0 +1,166 @@
+// The configuration of the user bot, read once at start. A wrong or missing value stops the start with a message that names
+// the variable and never its value.
+import { ConfigError, type Env, type LogLevel, isWebhookSecret, readSecret, requireSecret } from '@gsm-bots/shared';
+
+/** How the bot receives updates. */
+export type UpdatesMode = 'polling' | 'webhook';
+
+/** Everything the bot reads from its environment. */
+export interface Config {
+  readonly logLevel: LogLevel;
+  readonly telegram: {
+    /** The token BotFather gave. Secret. */
+    readonly botToken: string;
+    readonly mode: UpdatesMode;
+    /** Webhook mode only: the public HTTPS address Telegram posts to, and the secret it sends back. */
+    readonly webhook?: { readonly url: string; readonly path: string; readonly secret: string };
+  };
+  readonly backend: {
+    /** The origin of the API, without a trailing slash. */
+    readonly origin: string;
+    /** The id of the service key (which key the backend should check the signature with). */
+    readonly keyId: string;
+    /** The service key the requests are signed with. Secret. */
+    readonly key: string;
+    readonly timeoutMs: number;
+  };
+  readonly shop: {
+    /** The public origin of the shop, for the links the bot shows. */
+    readonly origin: string;
+    /** The page of the shop where an account connects Telegram, with the part of the page when it has one. */
+    readonly connectPath: string;
+  };
+  /** The local HTTP listener: the health check, and the webhook in webhook mode. */
+  readonly http: { readonly host: string; readonly port: number };
+  readonly limits: {
+    /** Messages and taps one person may send in a burst, and how many they regain a second. */
+    readonly userBurst: number;
+    readonly userPerSecond: number;
+    /** Order confirmations one person may make an hour. */
+    readonly ordersPerHour: number;
+    /** Wrong connect codes one person may send an hour. */
+    readonly linkAttemptsPerHour: number;
+  };
+  /** Send order results as protected messages (Telegram then stops forwarding and saving them). */
+  readonly protectResults: boolean;
+  /** Seconds between two reads of the notice feed. */
+  readonly noticePollSeconds: number;
+}
+
+function text(env: Env, name: string, fallback?: string): string {
+  const value = env[name]?.trim();
+  if (value !== undefined && value !== '') return value;
+  if (fallback !== undefined) return fallback;
+  throw new ConfigError(`${name} is required.`);
+}
+
+function integer(env: Env, name: string, fallback: number, min: number, max: number): number {
+  const raw = env[name]?.trim();
+  if (raw === undefined || raw === '') return fallback;
+  const value = Number(raw);
+  if (!Number.isInteger(value) || value < min || value > max) {
+    throw new ConfigError(`${name} must be a whole number from ${min} to ${max}.`);
+  }
+  return value;
+}
+
+function flag(env: Env, name: string, fallback: boolean): boolean {
+  const raw = env[name]?.trim().toLowerCase();
+  if (raw === undefined || raw === '') return fallback;
+  if (raw === 'true') return true;
+  if (raw === 'false') return false;
+  throw new ConfigError(`${name} must be true or false.`);
+}
+
+/**
+ * Reads an origin (scheme, host and optional port; nothing else).
+ *
+ * @param allowHttp whether plain http is accepted (the backend on a private network); the shop origin is always https
+ */
+function origin(env: Env, name: string, allowHttp: boolean): string {
+  const raw = text(env, name);
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    throw new ConfigError(`${name} must be an address such as https://example.com.`);
+  }
+  if (url.protocol !== 'https:' && !(allowHttp && url.protocol === 'http:')) {
+    throw new ConfigError(`${name} must start with https://${allowHttp ? ' (or http:// on a private network)' : ''}.`);
+  }
+  if (url.username !== '' || url.password !== '' || url.search !== '' || url.hash !== '' || url.pathname !== '/') {
+    throw new ConfigError(`${name} must be an origin only: no path, query, user or password.`);
+  }
+  return url.origin;
+}
+
+const LOG_LEVELS: readonly LogLevel[] = ['debug', 'info', 'warn', 'error'];
+
+/**
+ * Reads and checks the configuration.
+ *
+ * @param env the environment (`process.env`)
+ * @returns the configuration
+ * @throws {ConfigError} naming the first variable that is missing or wrong
+ */
+export function loadConfig(env: Env): Config {
+  const logLevel = text(env, 'LOG_LEVEL', 'info') as LogLevel;
+  if (!LOG_LEVELS.includes(logLevel)) throw new ConfigError('LOG_LEVEL must be debug, info, warn or error.');
+
+  const mode = text(env, 'UPDATES_MODE', 'polling');
+  if (mode !== 'polling' && mode !== 'webhook') throw new ConfigError('UPDATES_MODE must be polling or webhook.');
+
+  let webhook: Config['telegram']['webhook'];
+  if (mode === 'webhook') {
+    const secret = requireSecret(env, 'WEBHOOK_SECRET');
+    if (!isWebhookSecret(secret)) {
+      throw new ConfigError('WEBHOOK_SECRET must be 32 to 256 characters of A-Z, a-z, 0-9, _ and -.');
+    }
+    const publicOrigin = origin(env, 'WEBHOOK_PUBLIC_ORIGIN', false);
+    const path = text(env, 'WEBHOOK_PATH', '/telegram/user-bot');
+    if (!/^\/[A-Za-z0-9/_-]{1,100}$/.test(path))
+      throw new ConfigError('WEBHOOK_PATH must be a simple path such as /telegram/user-bot.');
+    webhook = { url: `${publicOrigin}${path}`, path, secret };
+  }
+
+  const key = requireSecret(env, 'BOT_SERVICE_KEY');
+  if (key.length < 43) {
+    // 32 random bytes are 43 characters in base64url and 64 in hex.
+    throw new ConfigError('BOT_SERVICE_KEY must be at least 43 characters (32 random bytes).');
+  }
+  const keyId = text(env, 'BOT_SERVICE_KEY_ID', 'user-bot');
+  if (!/^[a-z0-9-]{1,32}$/.test(keyId)) throw new ConfigError('BOT_SERVICE_KEY_ID must be 1 to 32 of a-z, 0-9 and -.');
+
+  // The card that connects Telegram is a part of the profile page; the part's name after `#` takes the person to it.
+  const connectPath = text(env, 'SHOP_CONNECT_PATH', '/en/account/settings#telegram');
+  if (!/^\/(?!\/)[A-Za-z0-9/_-]{0,100}(#[A-Za-z0-9_-]{1,40})?$/.test(connectPath)) {
+    throw new ConfigError('SHOP_CONNECT_PATH must be a simple path, with an optional #part.');
+  }
+
+  // Kept out of the object below so a missing token is reported before anything else about Telegram.
+  const botToken = requireSecret(env, 'TELEGRAM_BOT_TOKEN');
+  if (readSecret(env, 'TELEGRAM_BOT_TOKEN') === readSecret(env, 'ALERTS_TELEGRAM_BOT_TOKEN')) {
+    throw new ConfigError('TELEGRAM_BOT_TOKEN must not be the token of the alerts bot: the user bot has its own.');
+  }
+
+  return {
+    logLevel,
+    telegram: { botToken, mode, ...(webhook ? { webhook } : {}) },
+    backend: {
+      origin: origin(env, 'BACKEND_ORIGIN', flag(env, 'BACKEND_ALLOW_HTTP', false)),
+      keyId,
+      key,
+      timeoutMs: integer(env, 'BACKEND_TIMEOUT_MS', 15_000, 1_000, 60_000),
+    },
+    shop: { origin: origin(env, 'SHOP_ORIGIN', false), connectPath },
+    http: { host: text(env, 'HTTP_HOST', '127.0.0.1'), port: integer(env, 'HTTP_PORT', 8081, 1, 65_535) },
+    limits: {
+      userBurst: integer(env, 'LIMIT_USER_BURST', 20, 1, 1_000),
+      userPerSecond: integer(env, 'LIMIT_USER_PER_SECOND', 1, 1, 100),
+      ordersPerHour: integer(env, 'LIMIT_ORDERS_PER_HOUR', 60, 1, 10_000),
+      linkAttemptsPerHour: integer(env, 'LIMIT_LINK_ATTEMPTS_PER_HOUR', 5, 1, 100),
+    },
+    protectResults: flag(env, 'PROTECT_RESULTS', false),
+    noticePollSeconds: integer(env, 'NOTICE_POLL_SECONDS', 3, 1, 300),
+  };
+}

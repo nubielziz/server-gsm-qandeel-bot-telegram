@@ -1,0 +1,43 @@
+# How the user bot runs beside the backend. In polling mode it needs no published port: it only makes outgoing calls
+# (to Telegram and to the API on the private network). Add this service to the stack of the backend, or run it alone on
+# the same Docker network as the API.
+services:
+  user-bot:
+    image: gsm-user-bot:${USER_BOT_TAG:-latest}
+    build:
+      context: ..
+      dockerfile: user-bot/Dockerfile
+    restart: unless-stopped
+    environment:
+      UPDATES_MODE: polling
+      BACKEND_ORIGIN: http://api:3000
+      BACKEND_ALLOW_HTTP: 'true'
+      SHOP_ORIGIN: ${SHOP_ORIGIN:?set the public origin of the shop}
+      TELEGRAM_BOT_TOKEN_FILE: /run/secrets/user_bot_token
+      BOT_SERVICE_KEY_FILE: /run/secrets/bot_service_key
+    secrets:
+      - user_bot_token
+      - bot_service_key
+    # Hardening: nothing is written to disk, no privilege can be gained, no capability is kept.
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    networks:
+      - internal # reaches the API
+      - egress # reaches api.telegram.org
+
+secrets:
+  user_bot_token:
+    file: ./secrets/user_bot_token
+  bot_service_key:
+    file: ./secrets/bot_service_key
+
+networks:
+  internal:
+    external: true
+  egress:
+    external: true
