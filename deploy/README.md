@@ -59,6 +59,8 @@ docker compose -f deploy/compose.prod.yaml --env-file deploy/.env up -d --build
 ```
 
 To go back: `docker tag gsm-user-bot:previous gsm-user-bot:local` (and the admin bot's), then `up -d` without `--build`.
+Pull with the shell's normal file mode (`umask 022`): the images run as an unprivileged user, and a source file only root
+can read fails the build (the check runs as that user), so a wrong mode never reaches a running bot.
 The bots keep nothing on disk: a restart loses only the order forms people were filling in, and notices are kept by the
 backend until a bot reports them delivered.
 

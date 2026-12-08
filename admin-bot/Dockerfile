@@ -26,10 +26,13 @@ COPY shared/src ./shared/src
 COPY admin-bot/package.json admin-bot/tsconfig.json ./admin-bot/
 COPY admin-bot/src ./admin-bot/src
 
-# Stage 3 (thrown away): proves the program loads with production dependencies only. The configuration is not read at import.
+# Stage 3 (thrown away): proves the program loads with production dependencies only, as the user the runtime runs as: a
+# source file that user cannot read (a checkout written with a strict umask) fails the build here instead of at start.
+# The configuration is not read at import, and main.ts is only read, not run.
 FROM tree AS verify
 ENV NODE_ENV=production
-RUN cd admin-bot && bun -e "await import('./src/bot/bot.ts'); await import('./src/notices.ts'); await import('./src/config.ts')" && echo ok > /tmp/verified
+USER bun
+RUN cd admin-bot && bun -e "await import('./src/bot/bot.ts'); await import('./src/notices.ts'); await import('./src/config.ts'); await Bun.file('./src/main.ts').text()" && echo ok > /tmp/verified
 
 # Stage 4: the runtime. An unprivileged user, no shell tools needed, nothing written to disk.
 FROM tree AS runtime
