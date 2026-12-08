@@ -4,6 +4,8 @@ import { TelegramApi, type TelegramUpdate, createLogger } from '@gsm-bots/shared
 import { BackendClient } from '../src/backend/client';
 import { SIGNATURE_HEADER, canonicalText } from '../src/backend/signing';
 import { UserBot } from '../src/bot/bot';
+import { ServiceFinder } from '../src/search/finder';
+import { OpenRouterError } from '../src/search/openrouter';
 import { TranscribeError, type TranscribeFailure, type Transcriber } from '../src/voice/transcriber';
 
 export const BOT_TOKEN = '123456789:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
@@ -96,14 +98,30 @@ export class World {
   readonly transcribed: number[] = [];
   /** The true size of the next voice file on Telegram's side, whatever the message claims. */
   voiceBytes = 4000;
-  /** What the fake language model makes of the next sentence. */
-  understood: string[] = [];
+  /** What the fake language model makes of the next sentence; `undefined` when it gives no answer. */
+  understood: string[] | undefined = [];
   /** The sentences the language model was given. */
   readonly interpreted: string[] = [];
   /** The searches the fake backend was asked for. */
-  readonly searches: Array<{ q: string | null; spoken: string | null; phrases?: string }> = [];
-  /** Makes the fake backend refuse a search that carries phrases. */
+  readonly searches: Array<{
+    q: string | null;
+    spoken: string | null;
+    phrases?: string;
+    ids?: string;
+    limit?: string;
+  }> = [];
+  /** Makes the fake backend refuse a search that carries phrases or candidates (an older release). */
   refusePhrases = false;
+  /** The ids the fake meaning index gives: nearest to the sentence, and nearest to the phrases. */
+  nearest: [number[], number[]] = [[], []];
+  /** The texts the fake embedding model was given. */
+  readonly embedded: Array<{ texts: readonly string[]; kind: string }> = [];
+  /** Makes the fake embedding model, or the fake rerank model, fail. */
+  embedFails = false;
+  rerankFails = false;
+  /** What the fake rerank model was given, and the order it answers (the order given, when absent). */
+  readonly reranked: Array<{ query: string; documents: readonly string[]; top: number }> = [];
+  order: number[] | undefined;
   /** How many services a search finds. */
   found = 1;
   /** Every line the bot logged, as one text: nothing a person said may be in it. */
@@ -122,6 +140,13 @@ export class World {
           onlyUserIds?: Set<number>;
           /** False: no language model reads what was heard. */
           interpreter?: boolean;
+          /** True: a meaning index and an embedding model give candidates; a rerank model orders the rows. */
+          meaning?: boolean;
+          rerank?: boolean;
+          /** True: typed searches use the same steps. */
+          typed?: boolean;
+          typedPerMinute?: number;
+          typedPerHourAll?: number;
         }
       | false = {},
   ) {
@@ -192,16 +217,6 @@ export class World {
         : {
             voice: {
               transcriber,
-              ...(voice.interpreter === false
-                ? {}
-                : {
-                    interpreter: {
-                      phrases: (transcript: string) => {
-                        this.interpreted.push(transcript);
-                        return Promise.resolve(this.understood);
-                      },
-                    },
-                  }),
               settings: {
                 maxSeconds: voice.maxSeconds ?? 20,
                 perMinute: voice.perMinute ?? 6,
@@ -210,6 +225,55 @@ export class World {
                 ...(voice.onlyUserIds ? { onlyUserIds: voice.onlyUserIds } : {}),
               },
             },
+            finder: new ServiceFinder({
+              backend,
+              logger,
+              now: () => this.now,
+              typed: voice.typed === true,
+              limits: { perMinute: voice.typedPerMinute ?? 10, perHourAll: voice.typedPerHourAll ?? 1000 },
+              steps: {
+                ...(voice.interpreter === false
+                  ? {}
+                  : {
+                      interpreter: {
+                        phrases: (transcript: string) => {
+                          this.interpreted.push(transcript);
+                          return Promise.resolve(this.understood);
+                        },
+                      },
+                    }),
+                ...(voice.meaning === true
+                  ? {
+                      meaning: {
+                        embedder: {
+                          embed: (texts: readonly string[], kind: string) => {
+                            this.embedded.push({ texts, kind });
+                            if (this.embedFails) return Promise.reject(new OpenRouterError(503, 'down'));
+                            // The first number says which text the vector stands for.
+                            return Promise.resolve(texts.map((_, at) => new Float32Array([at, 1])));
+                          },
+                        },
+                        index: {
+                          size: 5,
+                          nearest: (vector: Float32Array, count: number) =>
+                            (this.nearest[vector[0] === 0 ? 0 : 1] ?? []).slice(0, count),
+                        },
+                      },
+                    }
+                  : {}),
+                ...(voice.rerank === true
+                  ? {
+                      reranker: {
+                        order: (query: string, documents: readonly string[], top: number) => {
+                          this.reranked.push({ query, documents, top });
+                          if (this.rerankFails) return Promise.reject(new OpenRouterError(503, 'down'));
+                          return Promise.resolve((this.order ?? documents.map((_, at) => at)).slice(0, top));
+                        },
+                      },
+                    }
+                  : {}),
+              },
+            }),
           }),
     });
   }
@@ -386,12 +450,18 @@ export class World {
     }
     if (rest === 'services/search') {
       const phrases = url.searchParams.get('phrases');
+      const candidates = url.searchParams.get('ids');
+      const limit = url.searchParams.get('limit');
       this.searches.push({
         q: url.searchParams.get('q'),
         spoken: url.searchParams.get('spoken'),
         ...(phrases === null ? {} : { phrases }),
+        ...(candidates === null ? {} : { ids: candidates }),
+        ...(limit === null ? {} : { limit }),
       });
-      if (phrases !== null && this.refusePhrases) return this.problem(422, 'VALIDATION_FAILED');
+      if ((phrases !== null || candidates !== null) && this.refusePhrases) {
+        return this.problem(422, 'VALIDATION_FAILED');
+      }
       const {
         info: _i,
         minQty: _a,

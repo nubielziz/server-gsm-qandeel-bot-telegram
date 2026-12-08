@@ -49,6 +49,25 @@ export interface Config {
   readonly voice?: VoiceConfig;
 }
 
+/** The search by meaning: an index of the service names in the bot's memory, and a rerank model for the order. */
+export interface SearchConfig {
+  /** The embedding model, as OpenRouter names it; absent when the search by meaning is switched off (`SEARCH_EMBED_MODEL=off`). */
+  readonly embedModel?: string;
+  /** The length of the vectors. */
+  readonly embedDimensions: number;
+  /** The rerank model, as OpenRouter names it; absent when that step is switched off (`SEARCH_RERANK_MODEL=off`). */
+  readonly rerankModel?: string;
+  /** The timeout of one embedding or rerank call of a search, in milliseconds. */
+  readonly timeoutMs: number;
+  /** Minutes between two refreshes of the index. */
+  readonly refreshMinutes: number;
+  /** Whether typed searches (`/find`) use the paid steps too, and not only voice notes. */
+  readonly typed: boolean;
+  /** Typed searches one person may have read by the models a minute, and all people together an hour. */
+  readonly perMinute: number;
+  readonly perHourAll: number;
+}
+
 /** What the search by voice note needs. */
 export interface VoiceConfig {
   /** The OpenRouter API key. Secret. */
@@ -68,6 +87,10 @@ export interface VoiceConfig {
   readonly meaningModel?: string;
   /** The timeout of that step, in milliseconds: short, because the search works without it. */
   readonly meaningTimeoutMs: number;
+  /** The language of the voice notes when it is fixed (`en`, `ar`); absent lets the speech model hear which it is. */
+  readonly language?: 'en' | 'ar';
+  /** The search by meaning and the rerank model (`SEARCH_*`). */
+  readonly search: SearchConfig;
   /** Voice notes one person may send a minute and a day, and all people together an hour (the bill's ceiling). */
   readonly perMinute: number;
   readonly perDay: number;
@@ -126,6 +149,21 @@ function origin(env: Env, name: string, allowHttp: boolean): string {
 const LOG_LEVELS: readonly LogLevel[] = ['debug', 'info', 'warn', 'error'];
 
 /**
+ * Reads the name of an optional model.
+ *
+ * @returns the name as OpenRouter writes it, or `undefined` when the variable is `off`
+ * @throws {ConfigError} when the value is neither
+ */
+function modelName(env: Env, name: string, fallback: string): string | undefined {
+  const value = text(env, name, fallback);
+  if (value === 'off') return undefined;
+  if (!/^[a-z0-9][a-z0-9._-]{0,63}\/[a-z0-9][a-z0-9._:-]{0,95}$/.test(value)) {
+    throw new ConfigError(`${name} must be a model name such as ${fallback}, or off.`);
+  }
+  return value;
+}
+
+/**
  * Reads the settings of the search by voice note.
  *
  * @returns the settings, or `undefined` when `VOICE_SEARCH` is not `true` (the key is then not read at all)
@@ -153,6 +191,12 @@ function voice(env: Env): VoiceConfig | undefined {
   if (dataCollection !== 'deny' && dataCollection !== 'allow') {
     throw new ConfigError('VOICE_DATA_COLLECTION must be deny or allow.');
   }
+  const language = text(env, 'VOICE_LANGUAGE', 'auto');
+  if (language !== 'auto' && language !== 'en' && language !== 'ar') {
+    throw new ConfigError('VOICE_LANGUAGE must be auto, en or ar.');
+  }
+  const embedModel = modelName(env, 'SEARCH_EMBED_MODEL', 'google/gemini-embedding-2');
+  const rerankModel = modelName(env, 'SEARCH_RERANK_MODEL', 'mongodb/rerank-3-lite');
   const rawIds = env['VOICE_ONLY_USER_IDS']?.trim() ?? '';
   let onlyUserIds: Set<number> | undefined;
   if (rawIds !== '') {
@@ -173,6 +217,17 @@ function voice(env: Env): VoiceConfig | undefined {
     dataCollection,
     ...(meaningModel === 'off' ? {} : { meaningModel }),
     meaningTimeoutMs: integer(env, 'VOICE_MEANING_TIMEOUT_MS', 4_000, 1_000, 15_000),
+    ...(language === 'auto' ? {} : { language }),
+    search: {
+      ...(embedModel === undefined ? {} : { embedModel }),
+      embedDimensions: integer(env, 'SEARCH_EMBED_DIMENSIONS', 768, 128, 3_072),
+      ...(rerankModel === undefined ? {} : { rerankModel }),
+      timeoutMs: integer(env, 'SEARCH_TIMEOUT_MS', 4_000, 1_000, 15_000),
+      refreshMinutes: integer(env, 'SEARCH_INDEX_REFRESH_MINUTES', 30, 5, 1_440),
+      typed: flag(env, 'SEARCH_TYPED', true),
+      perMinute: integer(env, 'LIMIT_SEARCH_PER_MINUTE', 10, 1, 120),
+      perHourAll: integer(env, 'LIMIT_SEARCH_PER_HOUR_ALL', 1_000, 1, 100_000),
+    },
     perMinute: integer(env, 'LIMIT_VOICE_PER_MINUTE', 6, 1, 60),
     perDay: integer(env, 'LIMIT_VOICE_PER_DAY', 60, 1, 10_000),
     perHourAll: integer(env, 'LIMIT_VOICE_PER_HOUR_ALL', 600, 1, 100_000),

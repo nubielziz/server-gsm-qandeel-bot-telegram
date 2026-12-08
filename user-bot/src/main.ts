@@ -5,6 +5,10 @@ import { BackendClient } from './backend/client';
 import { UserBot } from './bot/bot';
 import { loadConfig } from './config';
 import { NoticeFeed } from './notices';
+import { OpenRouterEmbedder } from './search/embedder';
+import { ServiceFinder } from './search/finder';
+import { MeaningIndex, type NamedService, keepFresh } from './search/meaning-index';
+import { OpenRouterReranker } from './search/reranker';
 import { OpenRouterInterpreter } from './voice/interpreter';
 import { OpenRouterTranscriber } from './voice/transcriber';
 
@@ -39,6 +43,79 @@ async function main(): Promise<void> {
   const me = await api.getMe();
   await api.setMyCommands(COMMANDS);
 
+  // The paid steps of the search exist only with the OpenRouter key, which the voice settings hold.
+  const voice = config.voice;
+  let index: MeaningIndex | undefined;
+  let finder: ServiceFinder | undefined;
+  if (voice) {
+    const call = { apiKey: voice.apiKey, dataCollection: voice.dataCollection };
+    const embedder =
+      voice.search.embedModel === undefined
+        ? undefined
+        : new OpenRouterEmbedder({
+            ...call,
+            model: voice.search.embedModel,
+            dimensions: voice.search.embedDimensions,
+            // The names of the catalog are sent in batches: a batch may take longer than the query of one search.
+            timeoutMs: Math.max(voice.search.timeoutMs, 20_000),
+          });
+    const queryEmbedder =
+      voice.search.embedModel === undefined
+        ? undefined
+        : new OpenRouterEmbedder({
+            ...call,
+            model: voice.search.embedModel,
+            dimensions: voice.search.embedDimensions,
+            timeoutMs: voice.search.timeoutMs,
+          });
+    if (embedder && queryEmbedder) {
+      index = new MeaningIndex({
+        embedder,
+        logger,
+        names: async () => {
+          const all: NamedService[] = [];
+          let after = 0;
+          // Never an endless walk, whatever the backend answers: 200 pages are 100,000 services.
+          for (let page = 0; page < 200; page++) {
+            const answer = await backend.serviceNames(after);
+            all.push(...answer.services);
+            if (answer.next === null || answer.next <= after) break;
+            after = answer.next;
+          }
+          return all;
+        },
+      });
+    }
+    finder = new ServiceFinder({
+      backend,
+      steps: {
+        ...(voice.meaningModel === undefined
+          ? {}
+          : {
+              interpreter: new OpenRouterInterpreter({
+                ...call,
+                model: voice.meaningModel,
+                timeoutMs: voice.meaningTimeoutMs,
+                logger,
+              }),
+            }),
+        ...(index && queryEmbedder ? { meaning: { embedder: queryEmbedder, index } } : {}),
+        ...(voice.search.rerankModel === undefined
+          ? {}
+          : {
+              reranker: new OpenRouterReranker({
+                ...call,
+                model: voice.search.rerankModel,
+                timeoutMs: voice.search.timeoutMs,
+              }),
+            }),
+      },
+      typed: voice.search.typed,
+      limits: voice.search,
+      logger,
+    });
+  }
+
   const bot = new UserBot({
     api,
     backend,
@@ -47,39 +124,34 @@ async function main(): Promise<void> {
     username: me.username,
     // Derived from the service key, so the tags of the log cannot be recomputed without it, and never the key itself.
     logSalt: new Bun.CryptoHasher('sha256').update(`log-salt:${config.backend.key}`).digest('hex'),
-    ...(config.voice
+    ...(voice
       ? {
           voice: {
             transcriber: new OpenRouterTranscriber({
-              apiKey: config.voice.apiKey,
-              model: config.voice.model,
-              timeoutMs: config.voice.timeoutMs,
-              dataCollection: config.voice.dataCollection,
+              apiKey: voice.apiKey,
+              model: voice.model,
+              timeoutMs: voice.timeoutMs,
+              dataCollection: voice.dataCollection,
+              ...(voice.language === undefined ? {} : { language: voice.language }),
               logger,
             }),
-            ...(config.voice.meaningModel === undefined
-              ? {}
-              : {
-                  interpreter: new OpenRouterInterpreter({
-                    apiKey: config.voice.apiKey,
-                    model: config.voice.meaningModel,
-                    timeoutMs: config.voice.meaningTimeoutMs,
-                    dataCollection: config.voice.dataCollection,
-                    logger,
-                  }),
-                }),
-            settings: config.voice,
+            settings: voice,
           },
         }
       : {}),
+    ...(finder ? { finder } : {}),
   });
   logger.info(
-    config.voice ? 'Voice search is on.' : 'Voice search is off.',
-    config.voice
+    voice ? 'Voice search is on.' : 'Voice search is off.',
+    voice
       ? {
-          model: config.voice.model,
-          meaning: config.voice.meaningModel ?? 'off',
-          trial: config.voice.onlyUserIds !== undefined,
+          model: voice.model,
+          language: voice.language ?? 'auto',
+          meaning: voice.meaningModel ?? 'off',
+          embed: voice.search.embedModel ?? 'off',
+          rerank: voice.search.rerankModel ?? 'off',
+          typed: voice.search.typed,
+          trial: voice.onlyUserIds !== undefined,
         }
       : {},
   );
@@ -116,6 +188,10 @@ async function main(): Promise<void> {
     await poller.start();
   }
   feed.start();
+  const stopIndex =
+    index && voice
+      ? keepFresh(index, { firstMs: 20_000, everyMs: voice.search.refreshMinutes * 60_000, retryMs: 120_000 })
+      : undefined;
   logger.info('The user bot is running.', { bot: me.username, mode: config.telegram.mode, port: config.http.port });
 
   let stopping = false;
@@ -124,6 +200,7 @@ async function main(): Promise<void> {
     stopping = true;
     logger.info('Stopping.', { signal });
     void (async () => {
+      stopIndex?.();
       await poller?.stop();
       await server.stop();
       await feed.stop();

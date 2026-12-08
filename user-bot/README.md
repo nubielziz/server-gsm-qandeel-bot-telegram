@@ -11,8 +11,8 @@ The Telegram bot for the shop's accounts. English only, like the shop.
 | `/order`                   | Browse the service groups and place an order from the balance.                                           |
 | `/orders`                  | The latest orders; press one to see its status and result.                                               |
 | `/balance`                 | Available balance, amount on hold, credit limit.                                                         |
-| `/find words`              | Search the services: best match first, typing mistakes forgiven.                                         |
-| a voice note               | Search the services by voice, in English (when voice search is on; see below).                           |
+| `/find words`              | Search the services: best match first, typing mistakes forgiven; a sentence in English or Arabic too.    |
+| a voice note               | Search the services by voice, in English or Arabic (when voice search is on; see below).                 |
 | `/cancel`                  | Leave the order form in progress.                                                                        |
 | `/help`                    | The list of commands.                                                                                    |
 | `/unlink`                  | Disconnect the chat from the account (asks first).                                                       |
@@ -34,7 +34,7 @@ When the shop has switched the store balance off, a retail account gets its bala
 
 ## Voice search
 
-Off by default (`VOICE_SEARCH=true` turns it on). A person records a short voice note in English, "I need to unlock an
+Off by default (`VOICE_SEARCH=true` turns it on). A person records a short voice note in English or Arabic, "I need to unlock an
 iPhone 14 from T-Mobile", and gets the matching services as buttons, with the sentence the bot heard above them.
 
 1. **Before anything is downloaded:** the note must be at most `VOICE_MAX_SECONDS` long (20), the chat must be connected
@@ -43,7 +43,8 @@ iPhone 14 from T-Mobile", and gets the matching services as buttons, with the se
 2. **The recording** is downloaded from Telegram into memory, never to disk, and never more than 1 MB: the bytes are
    counted as they arrive, whatever Telegram said the size was.
 3. **Speech to text** is one HTTPS call to OpenRouter (`POST /api/v1/audio/transcriptions`, model
-   `microsoft/mai-transcribe-2.5` unless `VOICE_MODEL` names another). Sent: the recording, the model, the language `en`
+   `microsoft/mai-transcribe-2.5` unless `VOICE_MODEL` names another). Sent: the recording, the model
+   (and the language, only when `VOICE_LANGUAGE` fixes it to `en` or `ar`: by default the model hears which it is)
    and a fixed list of trade words (`src/voice/keyterms.ts`: brands, carriers, tools). Not sent: any Telegram id, name
    or account. With `VOICE_DATA_COLLECTION=deny` (the default) OpenRouter may only route to a provider that does not keep
    or train on what it is sent; if the model has no such provider the call is refused (a `404` in the log), and the
@@ -51,13 +52,15 @@ iPhone 14 from T-Mobile", and gets the matching services as buttons, with the se
 4. **The meaning** of the sentence is asked of a small language model, also through OpenRouter
    (`POST /api/v1/chat/completions`, `deepseek/deepseek-v4.1-flash` unless `VOICE_MEANING_MODEL` names another; `off`
    skips the step). Sent: the transcript, as a JSON value marked as data, beside a fixed instruction
-   (`src/voice/interpreter.ts`). Asked back: at most three search phrases, the most exact first. "Hello, send me
-   activation iCloud, I guess" becomes `icloud activation lock removal`, `icloud activation`, `icloud`; "my Samsung asks
-   for the old Google account after a reset" becomes `samsung frp`. The step has four seconds
+   (`src/voice/interpreter.ts`). Asked back: at most three search phrases in English, in the words the catalog uses, the
+   most exact first. "Hello, send me activation iCloud, I guess" becomes `hello bypass`, `icloud bypass`, `fmi off`; "my
+   Samsung asks for the old Google account after a reset", said in Arabic or in English, becomes `samsung frp`. The step has four seconds
    (`VOICE_MEANING_TIMEOUT_MS`); without an answer the search goes on with the words of the sentence.
-5. **The search** is the backend's (`GET .../services/search?q=&spoken=true&phrases=`): the phrases are searched first, in
-   order; when none finds anything, the sentence is reduced to its search words with plain code. It answers the services
-   this account may buy, at its prices. `/find` uses the same route with the typed words, and no model.
+5. **The search** is the backend's (`GET .../services/search?q=&spoken=true&phrases=&ids=&limit=`): the phrases are
+   searched by words, the candidates of the meaning index are read through the account's catalog, and the two lists are
+   dealt into one; when both are empty, the sentence is reduced to its search words with plain code. It answers the
+   services this account may buy, at its prices. A rerank model then puts them in order ("Search by meaning" below).
+   `/find` uses the same route and the same steps with the typed words.
 
 The answer shows both: `I heard: "…"` and, when the model named something, `Looking for: …`.
 
@@ -72,13 +75,63 @@ What was heard, and what the model made of it, are text from outside and are tre
 - both are shown escaped and are not written to the log (the log holds the length of the note, the time it took, how many
   phrases and how many services) or stored anywhere;
 - a failure of the speech service is answered with "type /find instead" and does not count against the person; a failure
-  of the language model is not noticed by the person at all.
+  of the language model, the embedding model or the rerank model is not noticed by the person at all: the search goes on
+  without that step.
 
-The first voice answer a person gets, and `/help`, say that a voice note is turned into text and read by outside AI
-services. The shop's privacy page should say the same (OpenRouter and the providers of the two models as processors of
-the recording and of its text).
+The first answer a person gets to a voice note or to a search that was read by a model, and `/help`, say that a voice
+note is turned into text and that this text and the words typed after `/find` are read by outside AI services. The
+shop's privacy page should say the same (OpenRouter and the providers of the models as processors of the recording and
+of the search text).
 
-Cost: the speech model is billed by the length of the audio, the language model by a few hundred words a note (far
+## Search by meaning
+
+A search by words fails where the catalog names a thing differently from the person (the removal of an iCloud lock is
+sold as "Hello bypass" and "FMI OFF") and on every Arabic sentence, because the titles are English. So, when voice
+search is on, the bot adds two more steps around the backend's search, both through OpenRouter and both optional
+(`src/search/`):
+
+- **The meaning index** (`SEARCH_EMBED_MODEL`, `google/gemini-embedding-2` at 768 numbers a name; `off` skips it). The
+  bot reads the names of the services on offer from the backend (`GET /bot/v1/services/names`: ids, names and category
+  names, no price, no account), asks the embedding model for one vector a name, and keeps the vectors in memory: a few
+  megabytes, nothing on disk, no vector database (a comparison with every name takes about a millisecond). Twenty
+  seconds after the start and then every `SEARCH_INDEX_REFRESH_MINUTES` (30) it reads the names again and pays only
+  for names that are new or changed. A search asks for the vectors of the sentence and of the phrases (one call) and
+  sends the ids of the nearest names, at most 60, with the search. They are candidates only: the backend answers a
+  candidate when the account that asked may order it, at that account's price, and never otherwise.
+- **The rerank model** (`SEARCH_RERANK_MODEL`, `mongodb/rerank-3-lite`; `off` skips it) is given the sentence and the
+  titles of the up to forty rows the backend answered, and answers their order; the first ten are shown. Its answer is
+  checked to be positions in the list that was sent: it can reorder rows and nothing else.
+
+A text that holds a long number (eight digits or more: an IMEI, a serial, a phone number) is searched by words only and
+is sent to no model.
+
+When the language model read the sentence and found no service asked for ("what is the weather like"), no candidates
+are sent: the nearest names to such a sentence would be noise.
+
+`/find` uses the same steps (`SEARCH_TYPED=false` keeps them for voice notes). A few typed words in Latin letters are
+not sent to the language model: they are searched by words and by meaning as they are. A sentence of four words or
+more, or any text in other letters, is read by it first. Typed searches have limits of their own
+(`LIMIT_SEARCH_PER_MINUTE` a person, `LIMIT_SEARCH_PER_HOUR_ALL` for everybody); past them, and for a person outside
+the trial list, `/find` is the plain search by words.
+
+Measured on the shop's 839 services on offer with 32 requests asked in English and in Arabic (first result exactly
+right / right service among the first five):
+
+| Search                                            | English    | Arabic     |
+| ------------------------------------------------- | ---------- | ---------- |
+| words only (the phrases of the first prompt)      | 78% / 97%  | 63% / 84%  |
+| phrases + meaning index, no rerank model          | 78% / 97%  | 84% / 97%  |
+| phrases + meaning index + `mongodb/rerank-3-lite` | 91% / 100% | 88% / 100% |
+
+Other embedding models were clearly worse in Arabic (first result right, on the sentence alone: Gemini Embedding 2
+78 to 84%, Cohere embed-5-fast and Voyage-4 about 72%, Qwen3-8B 59%, BGE-M3 50 to 69%, OpenAI small under 50%), and 768
+numbers a name were as good as 3072. The Arabic speech step was tried on a recording of a person reading Modern
+Standard Arabic; dialects are not measured.
+
+Cost, measured for a sentence of fifteen words (seven seconds): speech $0.00022, the language model $0.00006, the
+vector of the query $0.000004, the rerank of forty titles $0.00003: about $0.0003 a voice search (sixteen thousand for
+five dollars) and $0.0001 a typed one. The vectors of the whole catalog cost under two cents, once after each start.
+The speech model is billed by the length of the audio, the language model by a few hundred words a note (far
 less than the speech); a 20 second cap and 600 notes an hour bound both. Set a spending
 limit on the OpenRouter key itself as well: it is the one limit the bot cannot get around.
 
@@ -178,5 +231,6 @@ src/bot/callbacks.ts   button data, encoded and decoded
 src/bot/state.ts       the order form in progress (memory, 15 minutes)
 src/notices.ts         the notice feed
 src/voice/             speech to text and the meaning of a sentence, both through OpenRouter; the trade words
+src/search/            the search flow: the meaning index of service names, the embedding and the rerank model
 test/                  a fake Telegram and a fake backend; the fake backend checks signatures
 ```

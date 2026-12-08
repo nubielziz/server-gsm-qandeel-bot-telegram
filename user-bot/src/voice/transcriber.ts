@@ -53,6 +53,8 @@ export interface OpenRouterTranscriberOptions {
    * lets OpenRouter pick any provider of the model.
    */
   readonly dataCollection: 'deny' | 'allow';
+  /** The language of the speech, when it is fixed (`en`, `ar`); absent lets the model hear which it is. */
+  readonly language?: string;
   readonly logger: Logger;
   readonly fetch?: typeof fetch;
   /** The API origin and path prefix; only tests change it. */
@@ -134,7 +136,7 @@ export class OpenRouterTranscriber implements Transcriber {
           model: this.options.model,
           // Telegram voice notes are Opus in an Ogg container.
           input_audio: { data, format: 'ogg' },
-          language: 'en',
+          ...(this.options.language === undefined ? {} : { language: this.options.language }),
           ...(withKeyterms ? { keyterms: KEYTERMS } : {}),
           ...(this.options.dataCollection === 'deny' ? { provider: { data_collection: 'deny' } } : {}),
         }),

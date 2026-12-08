@@ -179,7 +179,7 @@ export function helpScreen(shopUrl: string, voice = false): Screen {
       ...(voice
         ? [
             BLANK,
-            html`🎙 Send a short voice note in English to search the services by voice, for example “iPhone 14 T-Mobile unlock”.`,
+            html`🎙 Send a short voice note in English or Arabic to search the services by voice, for example “iPhone 14 T-Mobile unlock”. /find also understands a sentence in either language.`,
             html`<i>${TEXT.voiceNotice}</i>`,
           ]
         : []),
@@ -336,7 +336,7 @@ export const SEARCH_SHOWN = 10;
  *
  * @param search `words`: what was typed, or what the speech service heard (text from outside: escaped here like every other
  *   value); `spoken`: true for a voice note; `lookingFor`: what a language model understood the sentence to ask for (also
- *   text from outside); `notice`: add the line that says where a voice note is sent
+ *   text from outside); `notice`: add the line that says which outside services read a voice note and search words
  * @param rows the services found, at this account's prices
  */
 export function searchScreen(
@@ -670,7 +670,7 @@ export const TEXT = {
   voiceFailed: 'I could not listen to that voice note right now. Try again, or type /find and the words.',
   voiceNothing: 'I could not make out any words. Try again in a quiet place, or type /find and the words.',
   voiceNotice:
-    'A voice note is turned into text and read by outside AI services (through OpenRouter) to find the service you mean. The shop does not keep the recording or the text.',
+    'A voice note is turned into text, and that text and the words you type after /find are read by outside AI services (through OpenRouter) to find the service you mean. The shop does not keep the recording or the text.',
 } as const;
 
 /**

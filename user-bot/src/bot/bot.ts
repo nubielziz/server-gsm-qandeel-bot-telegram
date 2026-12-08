@@ -22,7 +22,7 @@ import {
 import { BackendError, type BackendClient, type OrderInput } from '../backend/client';
 import type { Quote, ServiceDetail } from '../backend/schemas';
 import type { Config, VoiceConfig } from '../config';
-import { type Interpreter, cleanPhrases } from '../voice/interpreter';
+import { ServiceFinder } from '../search/finder';
 import { TranscribeError, type Transcriber } from '../voice/transcriber';
 import { type Action, decode } from './callbacks';
 import { MAX_ANSWER_LENGTH, checkAnswer, matchingOptions } from './fields';
@@ -61,8 +61,6 @@ import { DraftStore, type OrderDraft, randomHex } from './state';
 /** The search by voice note: the speech service and the limits of its use. */
 export interface VoiceDeps {
   readonly transcriber: Transcriber;
-  /** Absent when no language model reads what was heard: the words of the sentence are then searched as they are. */
-  readonly interpreter?: Interpreter;
   readonly settings: Pick<VoiceConfig, 'maxSeconds' | 'perMinute' | 'perDay' | 'perHourAll' | 'onlyUserIds'>;
 }
 
@@ -78,6 +76,11 @@ export interface UserBotDeps {
   readonly logSalt: string;
   /** Absent when the search by voice note is switched off: a voice note is then answered like any other non-text message. */
   readonly voice?: VoiceDeps;
+  /**
+   * The search with its paid steps (a language model, the meaning index, a rerank model). Absent: the backend's search by
+   * words alone. The steps are used only for the people who may search by voice.
+   */
+  readonly finder?: Pick<ServiceFinder, 'find' | 'reads'>;
   readonly now?: () => number;
 }
 
@@ -121,8 +124,9 @@ export class UserBot {
   private readonly voiceDay: RateLimiter | undefined;
   private readonly voiceAll: RateLimiter | undefined;
   private voiceActive = 0;
-  /** Who was told, since this process started, where a voice note is sent. */
+  /** Who was told, since this process started, that their words are read by services outside the shop. */
   private readonly voiceNoticed = new Set<number>();
+  private readonly finder: Pick<ServiceFinder, 'find' | 'reads'>;
   private readonly now: () => number;
   private readonly logger: Logger;
   private readonly connectUrl: string;
@@ -150,6 +154,16 @@ export class UserBot {
     this.voiceAll =
       voice && new RateLimiter({ capacity: voice.perHourAll, refillPerSecond: voice.perHourAll / 3600 }, now);
     this.logger = deps.logger.child('bot');
+    this.finder =
+      deps.finder ??
+      new ServiceFinder({
+        backend: deps.backend,
+        steps: {},
+        typed: false,
+        limits: { perMinute: 1, perHourAll: 1 },
+        logger: deps.logger,
+        now,
+      });
     this.connectUrl = `${deps.config.shop.origin}${deps.config.shop.connectPath}`;
     this.walletUrl = `${deps.config.shop.origin}/en/account/wallet`;
   }
@@ -517,26 +531,37 @@ export class UserBot {
     );
   }
 
+  /**
+   * `/find` and the words: searched by the finder, which reads them by meaning for the people the paid steps are open to.
+   * What was typed, and what a model made of it, is text from outside: a search query, shown escaped, never in the log.
+   */
   private async findServices(turn: Turn, words: string): Promise<void> {
     const q = words.replace(/\s+/g, ' ').trim().slice(0, MAX_SEARCH_WORDS).trim();
     if (q.length < 2) return this.show(turn, noteScreen(TEXT.findHint));
-    const rows = await this.deps.backend.searchServices(turn.userId, { q, spoken: false });
-    await this.show(turn, searchScreen({ words: q, spoken: false }, rows));
+    const paid = this.finder.reads && this.voiceOpenTo(turn.userId);
+    if (paid) void this.deps.api.sendChatAction(turn.chatId);
+    const found = await this.finder.find(turn.userId, { text: q, spoken: false, plain: !paid });
+    const notice = found.read && this.firstNotice(turn.userId);
+    const { lookingFor } = found;
+    await this.show(
+      turn,
+      searchScreen(
+        { words: q, spoken: false, notice, ...(lookingFor === undefined ? {} : { lookingFor }) },
+        found.rows,
+      ),
+    );
+  }
+
+  /** True the first time since this process started that a person's words go to a model outside the shop. */
+  private firstNotice(userId: number): boolean {
+    if (this.voiceNoticed.has(userId)) return false;
+    if (this.voiceNoticed.size >= MAX_VOICE_NOTICED) this.voiceNoticed.clear();
+    this.voiceNoticed.add(userId);
+    return true;
   }
 
   // ---------------------------------------------------------------------------------------------------------------------
   // Voice search
-
-  /** Searches a transcript with the phrases understood from it; a backend that refuses the phrases is asked without them. */
-  private async searchSpoken(userId: number, heard: string, phrases: readonly string[]) {
-    try {
-      return await this.deps.backend.searchServices(userId, { q: heard, spoken: true, phrases });
-    } catch (error) {
-      if (!(error instanceof BackendError) || error.code !== 'VALIDATION_FAILED' || phrases.length === 0) throw error;
-      this.logger.warn('The backend refused the search phrases; the words of the sentence are searched instead.');
-      return this.deps.backend.searchServices(userId, { q: heard, spoken: true });
-    }
-  }
 
   /** Whether this person may search by voice: the feature is on, and a trial list, when there is one, names them. */
   private voiceOpenTo(userId: number): boolean {
@@ -602,28 +627,26 @@ export class UserBot {
     }
     if (!/[\p{L}\p{N}]/u.test(heard)) return this.show(turn, noteScreen(TEXT.voiceNothing));
 
-    // What the sentence means, as two or three search phrases. Never an action: like the transcript, the phrases go to the
-    // search and nowhere else. No phrases (no model, no answer in time, no service asked for) leaves the words of the sentence.
-    // Held to the shape of search words here as well, whatever the interpreter is.
-    const phrases = voice.interpreter ? cleanPhrases(await voice.interpreter.phrases(heard)) : [];
-    const rows = await this.searchSpoken(turn.userId, heard, phrases);
+    // What the sentence means: the finder asks a language model for the phrases, the meaning index for the nearest names
+    // and a rerank model for the order, as far as each is switched on. Never an action: like the transcript, what the
+    // models answer goes to the search and nowhere else.
+    const found = await this.finder.find(turn.userId, { text: heard, spoken: true });
     // The numbers of a search, never its words.
     this.logger.info('A voice note was searched.', {
       user: turn.tag,
       seconds: note.duration,
       ms: this.now() - startedAt,
-      phrases: phrases.length,
-      results: rows.length,
+      ...found.trace,
+      results: found.rows.length,
     });
-    const notice = !this.voiceNoticed.has(turn.userId);
-    if (notice) {
-      if (this.voiceNoticed.size >= MAX_VOICE_NOTICED) this.voiceNoticed.clear();
-      this.voiceNoticed.add(turn.userId);
-    }
-    const lookingFor = phrases[0];
+    const notice = this.firstNotice(turn.userId);
+    const { lookingFor } = found;
     await this.show(
       turn,
-      searchScreen({ words: heard, spoken: true, notice, ...(lookingFor === undefined ? {} : { lookingFor }) }, rows),
+      searchScreen(
+        { words: heard, spoken: true, notice, ...(lookingFor === undefined ? {} : { lookingFor }) },
+        found.rows,
+      ),
     );
   }
 

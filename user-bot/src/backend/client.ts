@@ -12,6 +12,7 @@ import {
   type Problem,
   type Quote,
   type ServiceDetail,
+  type ServiceNamesPage,
   type ServiceRow,
   accountSchema,
   categorySchema,
@@ -23,6 +24,7 @@ import {
   problemSchema,
   quoteSchema,
   serviceDetailSchema,
+  serviceNamesSchema,
   serviceRowSchema,
 } from './schemas';
 import { SIGNATURE_HEADER, newNonce, signatureHeader } from './signing';
@@ -171,16 +173,25 @@ export class BackendClient {
   }
 
   /**
-   * Searches the services by typed words or by the transcript of a voice note, best match first, at this account's prices.
+   * Searches the services by words and, when the bot has them, by candidates of its meaning index.
    *
-   * @param search `q`: the words (at most 300 characters); `spoken`: true for a transcript, which the backend first reduces to
-   *   the words worth searching for; `phrases`: what a language model made of a spoken sentence (at most three, already held
-   *   to the shape of search words), searched before the words of `q`
-   * @returns at most ten services; none when nothing matched
+   * @param telegramUserId the person
+   * @param search `q`: the typed words, or the transcript of a voice note; `spoken`: true for a transcript, so the backend
+   *   keeps the words worth searching for; `phrases`: search phrases in the words of the trade (at most three, already held
+   *   to the shape of search words), searched before the words of `q`; `ids`: service ids nearest in meaning, best first
+   *   (at most 60), which the backend answers only when this account may order them; `limit`: the most rows wanted (1 to 40;
+   *   ten without it)
+   * @returns the services found at this account's prices, best first; none when nothing matched
    */
   async searchServices(
     telegramUserId: number,
-    search: { readonly q: string; readonly spoken: boolean; readonly phrases?: readonly string[] },
+    search: {
+      readonly q: string;
+      readonly spoken: boolean;
+      readonly phrases?: readonly string[];
+      readonly ids?: readonly number[];
+      readonly limit?: number;
+    },
   ): Promise<readonly ServiceRow[]> {
     return read(
       z.array(serviceRowSchema).max(50),
@@ -192,8 +203,23 @@ export class BackendClient {
           ...(search.spoken ? { spoken: 'true' } : {}),
           // A phrase never holds `|` (`cleanPhrases`), so it can join them.
           ...(search.phrases && search.phrases.length > 0 ? { phrases: search.phrases.join('|') } : {}),
+          ...(search.ids && search.ids.length > 0 ? { ids: search.ids.join(',') } : {}),
+          ...(search.limit === undefined ? {} : { limit: String(search.limit) }),
         },
       }),
+    );
+  }
+
+  /**
+   * Reads one page of the names of the services on offer, for the meaning index: names and ids, no price and no account.
+   *
+   * @param after the last id of the page before; 0 for the first page
+   * @returns the services of the page in id order, and `next`: the id to go on from, or `null` on the last page
+   */
+  async serviceNames(after: number): Promise<ServiceNamesPage> {
+    return read(
+      serviceNamesSchema,
+      await this.json({ method: 'GET', path: '/bot/v1/services/names', query: { after: String(after), limit: '500' } }),
     );
   }
 

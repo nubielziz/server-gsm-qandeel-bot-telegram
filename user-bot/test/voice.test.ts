@@ -326,10 +326,14 @@ describe('the speech service', () => {
   const audio = new Uint8Array([79, 103, 103, 83, 0, 2, 255, 1]);
 
   /** A transcriber whose requests are recorded and answered in turn. */
-  function service(answers: Array<Response | Error>, options: { dataCollection?: 'deny' | 'allow' } = {}) {
+  function service(
+    answers: Array<Response | Error>,
+    options: { dataCollection?: 'deny' | 'allow'; language?: string } = {},
+  ) {
     const calls: Array<{ url: string; init: RequestInit; body: Record<string, unknown> }> = [];
     let log = '';
     const transcriber = new OpenRouterTranscriber({
+      ...(options.language === undefined ? {} : { language: options.language }),
       apiKey: API_KEY,
       model: 'microsoft/mai-transcribe-2.5',
       timeoutMs: 1000,
@@ -352,7 +356,7 @@ describe('the speech service', () => {
   const refusal = (status: number, message: string): Response =>
     Response.json({ error: { code: status, message } }, { status });
 
-  test('is sent the recording, the model, the language and the trade words, and nothing about the person', async () => {
+  test('is sent the recording, the model and the trade words, and nothing about the person', async () => {
     const { transcriber, calls } = service([Response.json({ text: ' Samsung  FRP\nbypass ', usage: { seconds: 3 } })]);
     expect(await transcriber.transcribe(audio)).toBe('Samsung FRP bypass');
     expect(calls).toHaveLength(1);
@@ -361,9 +365,9 @@ describe('the speech service', () => {
     expect(init.method).toBe('POST');
     expect(init.redirect).toBe('error');
     expect(init.headers).toEqual({ authorization: `Bearer ${API_KEY}`, 'content-type': 'application/json' });
-    expect(Object.keys(body).sort()).toEqual(['input_audio', 'keyterms', 'language', 'model', 'provider']);
+    // No language: the model hears whether the note is English or Arabic.
+    expect(Object.keys(body).sort()).toEqual(['input_audio', 'keyterms', 'model', 'provider']);
     expect(body.model).toBe('microsoft/mai-transcribe-2.5');
-    expect(body.language).toBe('en');
     expect(body.input_audio).toEqual({ data: Buffer.from(audio).toString('base64'), format: 'ogg' });
     expect(body.keyterms).toEqual([...KEYTERMS]);
     expect(body.provider).toEqual({ data_collection: 'deny' });
@@ -371,6 +375,10 @@ describe('the speech service', () => {
     const open = service([Response.json({ text: 'x' })], { dataCollection: 'allow' });
     await open.transcriber.transcribe(audio);
     expect(open.calls[0]!.body.provider).toBeUndefined();
+
+    const fixed = service([Response.json({ text: 'x' })], { language: 'ar' });
+    await fixed.transcriber.transcribe(audio);
+    expect(fixed.calls[0]!.body.language).toBe('ar');
   });
 
   test('a model that refuses the word list is asked once more without it, and not sent the list again', async () => {
@@ -510,7 +518,8 @@ describe('the language model', () => {
     ];
     for (const answer of cases) {
       const { interpreter, log } = model([answer]);
-      expect(await interpreter.phrases(said)).toEqual([]);
+      // No answer is not the same as an answer of no phrases: the caller goes on with the other steps.
+      expect(await interpreter.phrases(said)).toBeUndefined();
       expect(log()).not.toContain(API_KEY);
       expect(log()).not.toContain('zebra');
       expect(log().length).toBeGreaterThan(0);
@@ -566,6 +575,16 @@ describe('the voice settings', () => {
       dataCollection: 'deny',
       meaningModel: 'deepseek/deepseek-v4.1-flash',
       meaningTimeoutMs: 4000,
+      search: {
+        embedModel: 'google/gemini-embedding-2',
+        embedDimensions: 768,
+        rerankModel: 'mongodb/rerank-3-lite',
+        timeoutMs: 4000,
+        refreshMinutes: 30,
+        typed: true,
+        perMinute: 10,
+        perHourAll: 1000,
+      },
       perMinute: 6,
       perDay: 60,
       perHourAll: 600,
@@ -587,6 +606,18 @@ describe('the voice settings', () => {
     expect(loadConfig({ ...on, VOICE_MEANING_MODEL: 'deepseek/deepseek-v4.1-flash:tee' }).voice?.meaningModel).toBe(
       'deepseek/deepseek-v4.1-flash:tee',
     );
+    // Every paid step of the search can be switched off by itself, and the language of the notes can be fixed.
+    const bare = loadConfig({
+      ...on,
+      SEARCH_EMBED_MODEL: 'off',
+      SEARCH_RERANK_MODEL: 'off',
+      SEARCH_TYPED: 'false',
+      VOICE_LANGUAGE: 'ar',
+    }).voice;
+    expect(bare?.search.embedModel).toBeUndefined();
+    expect(bare?.search.rerankModel).toBeUndefined();
+    expect(bare?.search.typed).toBe(false);
+    expect(bare?.language).toBe('ar');
   });
 
   test('refusals name the variable and never its value', () => {
@@ -601,5 +632,11 @@ describe('the voice settings', () => {
     expect(refuse({ ...on, VOICE_ONLY_USER_IDS: '1001;2002' })).toContain('VOICE_ONLY_USER_IDS');
     expect(refuse({ ...on, VOICE_MAX_SECONDS: '600' })).toContain('VOICE_MAX_SECONDS');
     expect(refuse({ ...on, LIMIT_VOICE_PER_DAY: '0' })).toContain('LIMIT_VOICE_PER_DAY');
+    expect(refuse({ ...on, VOICE_LANGUAGE: 'fr' })).toContain('VOICE_LANGUAGE');
+    expect(refuse({ ...on, SEARCH_EMBED_MODEL: 'https://evil.example/model' })).toContain('SEARCH_EMBED_MODEL');
+    expect(refuse({ ...on, SEARCH_RERANK_MODEL: 'rerank' })).toContain('SEARCH_RERANK_MODEL');
+    expect(refuse({ ...on, SEARCH_EMBED_DIMENSIONS: '4' })).toContain('SEARCH_EMBED_DIMENSIONS');
+    expect(refuse({ ...on, SEARCH_INDEX_REFRESH_MINUTES: '0' })).toContain('SEARCH_INDEX_REFRESH_MINUTES');
+    expect(refuse({ ...on, LIMIT_SEARCH_PER_HOUR_ALL: '0' })).toContain('LIMIT_SEARCH_PER_HOUR_ALL');
   });
 });

@@ -54,6 +54,13 @@ export const serviceRowSchema = z.object({
 });
 export type ServiceRow = z.infer<typeof serviceRowSchema>;
 
+/** A page of the names of the services on offer (the bot's meaning index is built from them). */
+export const serviceNamesSchema = z.object({
+  services: z.array(z.object({ id, name: z.string().max(300), category: z.string().max(200) })).max(500),
+  next: id.nullable(),
+});
+export type ServiceNamesPage = z.infer<typeof serviceNamesSchema>;
+
 /** The field types of an order form. */
 export const fieldType = z.enum([
   'text',
