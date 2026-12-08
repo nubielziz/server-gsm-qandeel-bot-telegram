@@ -16,7 +16,10 @@ export interface MeaningIndexOptions {
   /** Reads the names of every service on offer (all pages of the backend's names route). */
   readonly names: () => Promise<readonly NamedService[]>;
   readonly logger: Logger;
-  /** The most services indexed; the rest are ignored and the log says so. Default 20,000. */
+  /**
+   * The most services indexed; the rest are found by words only and the log says so. Default 8,000: measured, 20,000 names
+   * of 768 numbers take over 200 MB while they are built, too near the 256 MB the container is given.
+   */
   readonly maxServices?: number;
   /** The most names sent for a vector in one day (UTC): the ceiling of the index's bill. Default 100,000. */
   readonly namesPerDay?: number;
@@ -98,7 +101,7 @@ export class MeaningIndex {
       });
       return { size: this.size, embedded: 0, complete: false };
     }
-    const max = this.options.maxServices ?? 20_000;
+    const max = this.options.maxServices ?? 8_000;
     if (services.length > max) {
       this.logger.warn('More services than the meaning index takes; the rest are found by words only.', {
         services: services.length,
