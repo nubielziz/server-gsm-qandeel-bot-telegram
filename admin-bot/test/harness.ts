@@ -10,8 +10,9 @@ import {
   type Logger,
 } from '@gsm-bots/shared';
 import { BackendClient } from '../src/backend/client';
-import type { KnownKind } from '../src/backend/schemas';
+import { KNOWN_KINDS, type KnownKind } from '../src/backend/schemas';
 import { AdminBot } from '../src/bot/bot';
+import type { NotifyChat } from '../src/config';
 import { NoticeFeed } from '../src/notices';
 
 export const BOT_TOKEN = '123456789:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
@@ -53,8 +54,12 @@ export function refusal(code: number, description: string, retryAfter?: number):
 
 /** What a test may set when it builds its world. */
 export interface WorldOptions {
+  /** The chats that get every kind that is on. */
   readonly chatIds?: readonly number[];
+  /** The kinds that are on for those chats; `null` (the default) for every kind. */
   readonly kinds?: readonly KnownKind[] | null;
+  /** Chats with kinds of their own, in place of `chatIds` and `kinds`. */
+  readonly chats?: readonly NotifyChat[];
   readonly consoleOrigin?: string;
   readonly protectContent?: boolean;
   readonly sendIntervalSeconds?: number;
@@ -127,8 +132,10 @@ export class World {
       now: () => this.now + this.clockSkewMs,
       fetch: ((url: string, init: RequestInit) => this.serve(url, init)) as unknown as typeof fetch,
     });
-    const chatIds = options.chatIds ?? [OWNER];
     const kinds = options.kinds ?? null;
+    const chats =
+      options.chats ??
+      (options.chatIds ?? [OWNER]).map((id) => ({ id, kinds: kinds ?? KNOWN_KINDS, later: kinds === null }));
     const sleep =
       options.sleep ??
       (async (ms: number): Promise<void> => {
@@ -140,8 +147,7 @@ export class World {
       {
         api: this.api,
         backend: this.backend,
-        chatIds,
-        kinds,
+        chats,
         sendIntervalSeconds: options.sendIntervalSeconds ?? 3,
         pollSeconds: 3,
         protectContent: options.protectContent ?? true,
@@ -154,7 +160,7 @@ export class World {
     );
     this.bot = new AdminBot({
       api: this.api,
-      config: { notify: { chatIds, kinds } },
+      config: { notify: { chats } },
       logger: this.logger,
       username: 'staff_notice_bot',
       logSalt: 'salt',

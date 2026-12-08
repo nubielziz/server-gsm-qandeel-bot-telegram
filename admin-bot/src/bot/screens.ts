@@ -2,7 +2,7 @@
 // Values that come from outside this program (the title and the lines of a notice, its link, a chat id) only enter a message
 // through the `html` template, which escapes them.
 import { type InlineKeyboard, type SafeHtml, html, joinHtml, truncate } from '@gsm-bots/shared';
-import { KNOWN_KINDS, type KnownKind, type Notice } from '../backend/schemas';
+import type { KnownKind, Notice } from '../backend/schemas';
 import { consoleUrl } from './links';
 
 /** A message ready to send. */
@@ -153,14 +153,21 @@ export function packNotices(
   return { count: texts.length, screen: { html: texts.join('\n\n') } };
 }
 
-/** The kinds that are on, in words. */
-function kindWords(kinds: readonly KnownKind[] | null): string {
-  if (kinds === null) return `${KNOWN_KINDS.map((kind) => KIND_WORDS[kind]).join(', ')}, and any kind added later`;
-  return kinds.map((kind) => KIND_WORDS[kind]).join(', ');
+/** The kinds one chat gets: the known ones, and whether a kind a newer backend adds comes too. */
+export interface ChatKinds {
+  readonly kinds: readonly KnownKind[];
+  readonly later: boolean;
+}
+
+/** The kinds a chat gets, in words. */
+function kindWords({ kinds, later }: ChatKinds): string {
+  const words = kinds.map((kind) => KIND_WORDS[kind]);
+  if (!later) return words.join(', ');
+  return words.length === 0 ? 'any kind added later' : `${words.join(', ')}, and any kind added later`;
 }
 
 /** The answer to `/start` and `/help` in a configured chat. */
-export function helpScreen(kinds: readonly KnownKind[] | null): Screen {
+export function helpScreen(kinds: ChatKinds): Screen {
   return {
     html: joinHtml([
       html`<b>Staff notices of the shop</b>`,
@@ -176,9 +183,8 @@ export function helpScreen(kinds: readonly KnownKind[] | null): Screen {
   };
 }
 
-/** What `/status` tells: how the bot itself is doing, and nothing of the shop. */
-export interface StatusFacts {
-  readonly kinds: readonly KnownKind[] | null;
+/** What `/status` tells: which kinds the chat gets and how the bot itself is doing, and nothing of the shop. */
+export interface StatusFacts extends ChatKinds {
   /** When the last message of notices was sent, in milliseconds; nothing since the bot started. */
   readonly lastSentAt?: number;
   /** When the feed was last asked, in milliseconds; nothing yet. */
@@ -197,7 +203,7 @@ export function statusScreen(facts: StatusFacts): Screen {
   return {
     html: joinHtml([
       html`<b>Staff notice bot of the shop</b>`,
-      html`Notices on: ${kindWords(facts.kinds)}.`,
+      html`This chat receives: ${kindWords(facts)}.`,
       html`Last notice sent: ${facts.lastSentAt === undefined ? 'none since the bot started' : at(facts.lastSentAt)}`,
       html`Backend: ${backend}`,
     ]).html,

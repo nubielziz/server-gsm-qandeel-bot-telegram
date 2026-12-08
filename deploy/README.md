@@ -34,6 +34,8 @@ network. They publish no port. `compose.prod.yaml` is the whole definition; `.en
    (`... up -d --build admin-bot`), write `/id` in every chat that should get notices (press Start in a private chat; add
    the bot to a group), put the real numbers in `ADMIN_BOT_CHAT_IDS`, and run `... up -d admin-bot` again. Notices of the
    minutes in between are not sent to anyone.
+   A number alone gets every kind of notice; `-100200300:amount_changed,-100200400:other` sends the amounts to one group
+   and everything else to another (`admin-bot/README.md`, "Kinds per chat").
 
 ## Checking
 

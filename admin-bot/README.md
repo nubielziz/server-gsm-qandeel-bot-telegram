@@ -1,7 +1,8 @@
 # Admin bot
 
 The staff notice bot. It sends one kind of thing to the chats named in its configuration: a short notice when an order is
-placed, when an order is completed, when an order needs a person, and when an amount changes. English only.
+placed, when an order is completed, when an order needs a person, and when an amount changes. Each chat gets every kind,
+or only the kinds named for it (for example the amounts in one group and the orders in another). English only.
 
 It is a notice bot and nothing else. It links no staff account, shows no menu of shop data, takes no order, ticket,
 account or service action, and sends no write request to the backend except "I have dealt with the feed up to here".
@@ -38,13 +39,13 @@ Reason: supplier timeout               Old: 10.00 USD
 
 ## Commands
 
-| Command           | Where                 | Answer                                                                                                          |
-| ----------------- | --------------------- | --------------------------------------------------------------------------------------------------------------- |
-| `/start`, `/help` | a configured chat     | What the bot is and which kinds are on.                                                                         |
-| `/status`         | a configured chat     | Which kinds are on, when the last notice was sent, whether the backend answered at the last read. No shop data. |
-| `/id`             | any chat              | The id of that chat, at most once a minute per chat. This is how a chat id is found.                            |
-| anything          | a chat not configured | "This bot is private." at most once a day per chat (in a group only after a command). Nothing else.             |
-| anything else     | a configured chat     | No answer. The bot never repeats what was written to it.                                                        |
+| Command           | Where                 | Answer                                                                                                      |
+| ----------------- | --------------------- | ----------------------------------------------------------------------------------------------------------- |
+| `/start`, `/help` | a configured chat     | What the bot is and which kinds that chat gets.                                                             |
+| `/status`         | a configured chat     | Which kinds that chat gets, when the last notice was sent, whether the backend answered last. No shop data. |
+| `/id`             | any chat              | The id of that chat, at most once a minute per chat. This is how a chat id is found.                        |
+| anything          | a chat not configured | "This bot is private." at most once a day per chat (in a group only after a command). Nothing else.         |
+| anything else     | a configured chat     | No answer. The bot never repeats what was written to it.                                                    |
 
 ## Set it up
 
@@ -52,7 +53,8 @@ Reason: supplier timeout               Old: 10.00 USD
    bot and not the alerts bot (the program refuses their tokens when it can see them).
 2. Open the chat that should get the notices. A person presses **Start** in the bot's private chat; for a staff group, add
    the bot as a member. Write `/id` there and copy the number (a group's id is negative).
-3. Put the numbers in `NOTIFY_CHAT_IDS`, separated by commas (1 to 20 chats).
+3. Put the numbers in `NOTIFY_CHAT_IDS`, separated by commas (1 to 20 chats). To give a chat only some kinds, see
+   "Kinds per chat" below.
 4. Make a service key and give the same value to the backend for the key id `admin-bot`, and to the bot as
    `BOT_SERVICE_KEY`: `openssl rand -base64 48 | tr '+/' '-_' | tr -d '='`. It must not be the user bot's key.
 5. Copy `.env.example` to `.env`, fill the four required values (`TELEGRAM_BOT_TOKEN`, `NOTIFY_CHAT_IDS`,
@@ -61,6 +63,25 @@ Reason: supplier timeout               Old: 10.00 USD
 
 Optional: `NOTICE_KINDS` (which kinds are sent), `CONSOLE_ORIGIN` (turns on the "Open in the console" link),
 `SEND_INTERVAL_SECONDS`, `PROTECT_CONTENT`. Every value is explained in `.env.example`.
+
+### Kinds per chat
+
+A chat id alone gets every kind. A chat id followed by `:` and kinds joined by `+` gets those kinds only. The word `other`
+in such a list stands for every kind that no chat names, among them a kind a newer backend adds.
+
+| `NOTIFY_CHAT_IDS`                                       | Who gets what                                                                         |
+| ------------------------------------------------------- | ------------------------------------------------------------------------------------- |
+| `-100200300`                                            | One group, every kind.                                                                |
+| `-100200300:amount_changed,-100200400:other`            | The amounts in the first group; the orders and anything added later in the second.    |
+| `-100200300:amount_changed+order_attention,-100200400`  | The amounts and the orders that need a person in the first; everything in the second. |
+| `-100200300:order_attention,5550001234:order_new+other` | A kind may be named by two chats; `other` then covers only what nobody names.         |
+
+- A kind that no chat gets is acknowledged to the backend without being sent; the bot says so in one line of its log at
+  the start.
+- `NOTICE_KINDS` is the switch above all chats: a kind it leaves off goes to no chat, whatever a chat lists.
+- The program refuses to start when a chat could never get a notice (every kind of its list is off or named elsewhere),
+  and when a kind is misspelled. The message names the variable, never a chat id.
+- `/help` and `/status` in a chat name the kinds that chat gets.
 
 Only one copy of the bot may run with one token in polling mode. When a group is turned into a supergroup Telegram gives
 it a new id: write `/id` in it again and update `NOTIFY_CHAT_IDS`.
@@ -76,11 +97,12 @@ it a new id: write `/id` in it again and update `NOTIFY_CHAT_IDS`.
   given up for this reason.
 - **A switched-off kind** (`NOTICE_KINDS`) is acknowledged to the backend without being sent. With `NOTICE_KINDS` unset,
   every kind is sent, also one the bot does not know; with a list, only the listed kinds are sent.
+- **A chat is written to only for its own kinds.** A notice of another chat's kind costs it no message and no wait.
 
 ### When a notice counts as dealt with
 
-The bot tells the backend how far each stream of the feed is done only when **every** configured chat has the notice or
-was given up for it:
+The bot tells the backend how far each stream of the feed is done only when **every** configured chat that gets the
+notice's kind has it or was given up for it:
 
 - A chat that **blocked the bot, removed it, or does not exist** is given up at once and left alone for 5 minutes (a
   message in that chat ends the pause). The other chats are served as usual. One line is logged per chat per hour, with
@@ -97,7 +119,8 @@ way: a notice is not acknowledged before every chat was served.
 ## Security
 
 - **Recipients come from the configuration only.** The bot writes notices to the chats of `NOTIFY_CHAT_IDS` and to no
-  other chat, whoever writes to it. There is no way to subscribe from inside Telegram.
+  other chat, whoever writes to it. There is no way to subscribe from inside Telegram, and none to change which kinds a
+  chat gets. A chat that is unreachable loses its own kinds: they are never sent to another chat in its place.
 - **A stranger learns nothing.** In a chat that is not configured the bot says one fixed sentence a day and answers
   `/id`; it never repeats input and never calls the backend for a message.
 - **The bot cannot change anything in the shop.** It makes two requests and no other: read the notice feed, report its
@@ -119,7 +142,8 @@ way: a notice is not acknowledged before every chat was served.
 - **The container** runs as an unprivileged user and needs no writable disk (`compose.example.yaml`).
 
 What the bot cannot protect against: whoever is a member of a configured group reads its notices, and a protected message
-can still be photographed. Keep the staff group's membership tight, and prefer private chats for the amounts.
+can still be photographed. Keep the staff group's membership tight, and give the amounts a chat of their own (a private
+chat, or a small group named with `:amount_changed`) when not everybody who sees the orders should see the money.
 
 ## What the backend must provide
 

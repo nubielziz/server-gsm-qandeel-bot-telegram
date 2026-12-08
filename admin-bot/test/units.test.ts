@@ -3,10 +3,10 @@ import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ConfigError } from '@gsm-bots/shared';
-import { type Notice, noticeSchema } from '../src/backend/schemas';
+import { KNOWN_KINDS, type Notice, noticeSchema } from '../src/backend/schemas';
 import { consoleUrl } from '../src/bot/links';
 import { MAX_MESSAGE, noticeText, packNotices } from '../src/bot/screens';
-import { loadConfig } from '../src/config';
+import { chatWants, loadConfig } from '../src/config';
 import { BOT_TOKEN, GROUP, OWNER, SERVICE_KEY } from './harness';
 
 const notice = (extra: Partial<Notice> = {}): Notice =>
@@ -143,9 +143,12 @@ describe('config', () => {
     expect(config.telegram.mode).toBe('polling');
     expect(config.http).toEqual({ host: '127.0.0.1', port: 8082 });
     expect(config.backend.keyId).toBe('admin-bot');
+    const every = { kinds: [...KNOWN_KINDS], later: true };
     expect(config.notify).toEqual({
-      chatIds: [OWNER, GROUP],
-      kinds: null,
+      chats: [
+        { id: OWNER, ...every },
+        { id: GROUP, ...every },
+      ],
       sendIntervalSeconds: 3,
       pollSeconds: 3,
       protectContent: true,
@@ -161,18 +164,74 @@ describe('config', () => {
     expect(refuse({ NOTIFY_CHAT_IDS: '4242424242,x' })).not.toContain('4242424242');
     expect(refuse({ NOTIFY_CHAT_IDS: `${OWNER},${OWNER}` })).toContain('twice');
     const twenty = Array.from({ length: 20 }, (_, index) => String(-1000 - index)).join(',');
-    expect(loadConfig({ ...env, NOTIFY_CHAT_IDS: twenty }).notify.chatIds).toHaveLength(20);
+    expect(loadConfig({ ...env, NOTIFY_CHAT_IDS: twenty }).notify.chats).toHaveLength(20);
     expect(refuse({ NOTIFY_CHAT_IDS: `${twenty},77` })).toContain('1 to 20');
   });
 
   test('the kinds are a subset of the known ones', () => {
-    expect(loadConfig({ ...env, NOTICE_KINDS: 'amount_changed, order_new' }).notify.kinds).toEqual([
-      'order_new',
-      'amount_changed',
+    // With a list, every chat gets exactly its kinds, in the fixed order, and no kind of a newer backend.
+    expect(loadConfig({ ...env, NOTICE_KINDS: 'amount_changed, order_new' }).notify.chats).toEqual([
+      { id: OWNER, kinds: ['order_new', 'amount_changed'], later: false },
+      { id: GROUP, kinds: ['order_new', 'amount_changed'], later: false },
     ]);
-    expect(loadConfig({ ...env, NOTICE_KINDS: ' ' }).notify.kinds).toBeNull();
+    expect(loadConfig({ ...env, NOTICE_KINDS: ' ' }).notify.chats[0]?.later).toBe(true);
     expect(refuse({ NOTICE_KINDS: 'order_new,everything' })).toContain('NOTICE_KINDS');
     expect(refuse({ NOTICE_KINDS: 'order_new,' })).toContain('NOTICE_KINDS');
+  });
+
+  test('a chat may have kinds of its own, and "other" is every kind no chat names', () => {
+    const chatsOf = (ids: string, kinds?: string) =>
+      loadConfig({ ...env, NOTIFY_CHAT_IDS: ids, ...(kinds === undefined ? {} : { NOTICE_KINDS: kinds }) }).notify
+        .chats;
+    // Two groups: the amounts in one, everything else (also a kind added later) in the other.
+    expect(chatsOf(`${GROUP}:amount_changed, ${OWNER}:other`)).toEqual([
+      { id: GROUP, kinds: ['amount_changed'], later: false },
+      { id: OWNER, kinds: ['order_new', 'order_completed', 'order_attention'], later: true },
+    ]);
+    // A list is kept in the fixed order; a kind may go to two chats; a chat without a list gets everything.
+    expect(chatsOf(`${GROUP}:amount_changed+order_attention,${OWNER}:order_attention+other,77`)).toEqual([
+      { id: GROUP, kinds: ['order_attention', 'amount_changed'], later: false },
+      { id: OWNER, kinds: ['order_new', 'order_completed', 'order_attention'], later: true },
+      { id: 77, kinds: ['order_new', 'order_completed', 'order_attention', 'amount_changed'], later: true },
+    ]);
+    // A kind that NOTICE_KINDS leaves off goes to no chat, and then no kind of a newer backend is sent either.
+    expect(chatsOf(`${GROUP}:amount_changed,${OWNER}:other`, 'amount_changed,order_new')).toEqual([
+      { id: GROUP, kinds: ['amount_changed'], later: false },
+      { id: OWNER, kinds: ['order_new'], later: false },
+    ]);
+    // A kind no chat names is simply not sent.
+    expect(chatsOf(`${GROUP}:amount_changed,${OWNER}:order_new`).flatMap((chat) => chat.kinds)).toEqual([
+      'amount_changed',
+      'order_new',
+    ]);
+    for (const bad of [
+      `${GROUP}:`,
+      `${GROUP}:everything`,
+      `${GROUP}:amount_changed+`,
+      `${GROUP}:amount_changed order_new`,
+      `${GROUP}:Amount_Changed`,
+      `${GROUP}::other`,
+      `:other`,
+    ]) {
+      expect(refuse({ NOTIFY_CHAT_IDS: bad })).toContain('NOTIFY_CHAT_IDS');
+    }
+    expect(refuse({ NOTIFY_CHAT_IDS: `${GROUP}:other,${GROUP}:amount_changed` })).toContain('twice');
+    // A chat that could never get a notice is a mistake of the configuration, said without the chat's id.
+    const none = refuse({ NOTIFY_CHAT_IDS: `${GROUP}:amount_changed,${OWNER}:other`, NOTICE_KINDS: 'amount_changed' });
+    expect(none).toContain('no notice');
+    expect(none).not.toContain(String(OWNER));
+    expect(refuse({ NOTIFY_CHAT_IDS: '4242424242:everything' })).not.toContain('4242424242');
+  });
+
+  test('a chat gets a kind it lists, and a kind of a newer backend only when it gets the rest', () => {
+    const amounts = { kinds: ['amount_changed'], later: false } as const;
+    const rest = { kinds: ['order_new'], later: true } as const;
+    expect(chatWants(amounts, 'amount_changed')).toBe(true);
+    expect(chatWants(amounts, 'order_new')).toBe(false);
+    expect(chatWants(amounts, 'ticket_opened')).toBe(false);
+    expect(chatWants(rest, 'order_new')).toBe(true);
+    expect(chatWants(rest, 'amount_changed')).toBe(false);
+    expect(chatWants(rest, 'ticket_opened')).toBe(true);
   });
 
   test('the token and the key are this bot’s own', () => {

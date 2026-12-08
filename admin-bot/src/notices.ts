@@ -1,6 +1,6 @@
 // The staff notice feed: the whole work of this bot. The backend keeps the notices (a new order, an order completed, an
-// order that needs a person, a change of an amount) in one or several streams; the bot asks for what is waiting, posts it to
-// every configured chat and reports how far it got in each stream.
+// order that needs a person, a change of an amount) in one or several streams; the bot asks for what is waiting, posts each
+// notice to the configured chats that get its kind and reports how far it got in each stream.
 //
 // The rules:
 // - A chat gets at most one message every few seconds (Telegram allows about 20 a minute to a group), so waiting notices are
@@ -9,13 +9,15 @@
 // - A chat that blocked the bot or removed it is given up for a while and the other chats go on. A chat that fails for a
 //   passing reason keeps its place and is tried again, a few times; then the message it is stuck on is given up, so one bad
 //   message cannot hold the feed for ever. When Telegram says "slow down", that chat waits as long as Telegram asked.
-// - A kind that is switched off is acknowledged without being sent.
+// - A notice of a kind a chat does not get counts as dealt with for that chat without being sent to it; a kind no chat gets
+//   (one that is switched off) is so acknowledged without being sent at all.
 // Delivery is at least once: the bot remembers in memory what each chat already got, so after a restart the notices that were
 // not yet acknowledged are sent again.
 import { type Logger, RateLimiter, type TelegramApi, TelegramError, userTag } from '@gsm-bots/shared';
 import { type BackendClient, BackendError } from './backend/client';
-import type { FeedItem, KnownKind, Notice } from './backend/schemas';
+import type { FeedItem, Notice } from './backend/schemas';
 import { type Screen, packNotices } from './bot/screens';
+import { type NotifyChat, chatWants } from './config';
 
 /** Notices asked for in one round. */
 export const BATCH = 100;
@@ -38,10 +40,8 @@ export interface FeedStatus {
 export interface NoticeFeedDeps {
   readonly api: TelegramApi;
   readonly backend: BackendClient;
-  /** The chats that receive every notice. */
-  readonly chatIds: readonly number[];
-  /** The kinds that are sent; `null` for every kind. */
-  readonly kinds: readonly KnownKind[] | null;
+  /** The chats that receive notices, each with the kinds it gets. */
+  readonly chats: readonly NotifyChat[];
   readonly sendIntervalSeconds: number;
   readonly pollSeconds: number;
   readonly protectContent: boolean;
@@ -55,6 +55,8 @@ export interface NoticeFeedDeps {
 /** What the bot remembers of one chat. Nothing of a notice's text is kept. */
 interface ChatState {
   readonly id: number;
+  /** Which kinds the chat gets. */
+  readonly route: NotifyChat;
   /** The stand-in for the chat id in logs. */
   readonly tag: string;
   /** The last position dealt with for this chat, by stream. */
@@ -96,9 +98,10 @@ export class NoticeFeed {
     this.logger = deps.logger.child('notices');
     this.now = deps.now ?? Date.now;
     this.goneLog = new RateLimiter({ capacity: 1, refillPerSecond: 1 / 3600 }, this.now);
-    this.chats = deps.chatIds.map((id) => ({
-      id,
-      tag: userTag(id, deps.logSalt),
+    this.chats = deps.chats.map((route) => ({
+      id: route.id,
+      route,
+      tag: userTag(route.id, deps.logSalt),
       done: new Map<string, number>(),
       notBefore: 0,
       outUntil: 0,
@@ -134,7 +137,7 @@ export class NoticeFeed {
   }
 
   /**
-   * One round: read, send at most one message to each chat, report.
+   * One round: read, send at most one message to each chat (of the notices whose kind it gets), report.
    *
    * @returns how many notices were read, and when to come back when a notice still waits (for a chat that was written to a
    *   moment ago, or because the backend holds more than it offered); `nextAt` is absent when nothing waits
@@ -186,11 +189,9 @@ export class NoticeFeed {
     return items.length >= BATCH ? { read: items.length, nextAt: this.now() } : { read: items.length };
   }
 
-  /** Whether a notice is sent: it could be read, and its kind is on. */
-  private wanted(item: FeedItem): item is Readable {
-    if (item.notice === undefined) return false;
-    const { kinds } = this.deps;
-    return kinds === null || (kinds as readonly string[]).includes(item.notice.kind);
+  /** Whether a notice is sent to a chat: it could be read, and the chat gets its kind. */
+  private wanted(chat: ChatState, item: FeedItem): item is Readable {
+    return item.notice !== undefined && chatWants(chat.route, item.notice.kind);
   }
 
   /**
@@ -207,7 +208,7 @@ export class NoticeFeed {
       return false;
     }
 
-    const candidates = pending.filter((item): item is Readable => this.wanted(item));
+    const candidates = pending.filter((item): item is Readable => this.wanted(chat, item));
     let screen: Screen | undefined;
     let count = 0;
     if (candidates.length > 0 && this.now() >= chat.notBefore) {
@@ -220,12 +221,13 @@ export class NoticeFeed {
     const sending = new Set<FeedItem>(candidates.slice(0, count));
 
     // What this round deals with for the chat, in the order of the feed: the notices of the message, and the notices that are
-    // not sent at all (a kind that is off, a notice that could not be read) as long as nothing of their stream waits before them.
+    // not sent to it at all (a kind it does not get, a notice that could not be read) as long as nothing of their stream waits
+    // before them.
     const plan: FeedItem[] = [];
     const held = new Set<string>();
     for (const item of pending) {
       if (sending.has(item)) plan.push(item);
-      else if (this.wanted(item)) held.add(item.stream);
+      else if (this.wanted(chat, item)) held.add(item.stream);
       else if (!held.has(item.stream)) plan.push(item);
     }
 

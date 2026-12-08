@@ -2,6 +2,7 @@
 // receiving of updates, and stop cleanly on a signal.
 import { ConfigError, Poller, TelegramApi, createLogger, createWebhookHandler } from '@gsm-bots/shared';
 import { BackendClient } from './backend/client';
+import { KNOWN_KINDS } from './backend/schemas';
 import { AdminBot } from './bot/bot';
 import { loadConfig } from './config';
 import { NoticeFeed } from './notices';
@@ -37,8 +38,7 @@ async function main(): Promise<void> {
   const feed = new NoticeFeed({
     api,
     backend,
-    chatIds: config.notify.chatIds,
-    kinds: config.notify.kinds,
+    chats: config.notify.chats,
     sendIntervalSeconds: config.notify.sendIntervalSeconds,
     pollSeconds: config.notify.pollSeconds,
     protectContent: config.notify.protectContent,
@@ -84,8 +84,12 @@ async function main(): Promise<void> {
     bot: me.username,
     mode: config.telegram.mode,
     port: config.http.port,
-    chats: config.notify.chatIds.length,
+    chats: config.notify.chats.length,
   });
+  const unsent = KNOWN_KINDS.filter((kind) => !config.notify.chats.some((chat) => chat.kinds.includes(kind)));
+  if (unsent.length > 0) {
+    logger.warn('No chat gets these kinds: they are acknowledged without being sent.', { kinds: unsent.join(', ') });
+  }
 
   let stopping = false;
   const stop = (signal: string): void => {

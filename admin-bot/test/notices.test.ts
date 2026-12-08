@@ -279,6 +279,111 @@ describe('several chats', () => {
   });
 });
 
+describe('chats with kinds of their own', () => {
+  /** The amounts go to the group; everything else, also a kind added later, to the owner. */
+  const split = [
+    { id: GROUP, kinds: ['amount_changed'], later: false },
+    { id: OWNER, kinds: ['order_new', 'order_completed', 'order_attention'], later: true },
+  ] as const;
+
+  test('each chat gets the notices of its kinds and no other, and the feed is reported to the end', async () => {
+    const world = new World({ chats: split });
+    world.push();
+    world.push({ stream: 'money', kind: 'amount_changed', title: 'Top-up credited' });
+    world.push({ kind: 'order_completed', title: 'Order #1001 completed' });
+    world.push({ kind: 'amount_changed', title: 'Order refund' });
+    world.push({ kind: 'ticket_opened', title: 'Later kind' });
+    world.push({ stream: 'money', kind: 'amount_changed', title: 'Balance adjusted' });
+    await world.drain();
+
+    expect(world.sent(GROUP)).toHaveLength(1);
+    const amounts = world.texts(GROUP)[0]!;
+    // Oldest first as the feed gave them: the stream of the orders was read before the one of the money.
+    expect([...amounts.matchAll(/<b>([^<]+)<\/b>/g)].map((match) => match[1])).toEqual([
+      'Top-up credited',
+      'Order refund',
+      'Balance adjusted',
+    ]);
+    expect(amounts).not.toContain('New order');
+    expect(amounts).not.toContain('completed');
+    expect(amounts).not.toContain('Later kind');
+
+    expect(world.sent(OWNER)).toHaveLength(1);
+    const rest = world.texts(OWNER)[0]!;
+    expect([...rest.matchAll(/<b>([^<]+)<\/b>/g)].map((match) => match[1])).toEqual([
+      'New order #1001',
+      'Order #1001 completed',
+      'Later kind',
+    ]);
+    expect(rest).not.toContain('Top-up');
+    expect(rest).not.toContain('refund');
+    expect(rest).not.toContain('Balance');
+
+    expect(world.acked).toEqual({ orders: 4, money: 2 });
+  });
+
+  test('a chat is not written to for a notice of another chat, and the feed moves on', async () => {
+    const world = new World({ chats: split });
+    for (let made = 0; made < 250; made += 1) world.push();
+    await world.drain();
+    expect(world.tries(GROUP)).toHaveLength(0);
+    expect(numbers(world.texts(OWNER))).toHaveLength(250);
+    expect(world.acked.orders).toBe(250);
+  });
+
+  test('a chat that is behind holds the stream; the other chat gets nothing twice', async () => {
+    const world = new World({ chats: split });
+    let down = true;
+    world.telegramAnswer = (_method, body) =>
+      down && body.chat_id === GROUP ? refusal(500, 'Internal Server Error') : undefined;
+    world.push();
+    world.push({ kind: 'amount_changed', title: 'Top-up credited' });
+    world.push({ kind: 'order_completed', title: 'Order #1001 completed' });
+    const first = await world.feed.round();
+    expect(world.sent(OWNER)).toHaveLength(1);
+    expect(world.sent(GROUP)).toHaveLength(0);
+    // Nothing is reported while the amount waits for its group.
+    expect(world.acks).toEqual([]);
+    world.now = first.nextAt!;
+    down = false;
+    await world.drain();
+    expect(world.sent(OWNER)).toHaveLength(1);
+    expect(world.texts(GROUP)).toHaveLength(1);
+    expect(world.texts(GROUP)[0]).toContain('Top-up credited');
+    expect(world.acked.orders).toBe(3);
+  });
+
+  test('a chat that cannot be reached loses its own kinds only', async () => {
+    const world = new World({ chats: split });
+    world.telegramAnswer = (_method, body) =>
+      body.chat_id === GROUP ? refusal(403, 'Forbidden: bot was kicked from the group chat') : undefined;
+    world.push();
+    world.push({ kind: 'amount_changed', title: 'Top-up credited' });
+    world.push({ kind: 'order_attention', title: 'Order #1002 needs attention' });
+    await world.drain();
+    expect(world.tries(GROUP)).toHaveLength(1);
+    expect(world.sent(GROUP)).toHaveLength(0);
+    expect(world.texts(OWNER).join('\n')).toContain('needs attention');
+    // The amounts are not sent to the other chat in its place.
+    expect(world.texts(OWNER).join('\n')).not.toContain('Top-up');
+    expect(world.acked.orders).toBe(3);
+  });
+
+  test('a kind no chat gets is acknowledged without being sent', async () => {
+    const world = new World({
+      chats: [
+        { id: GROUP, kinds: ['amount_changed'], later: false },
+        { id: OWNER, kinds: ['order_attention'], later: false },
+      ],
+    });
+    world.push();
+    world.push({ kind: 'ticket_opened', title: 'Later kind' });
+    await world.drain();
+    expect(world.telegram).toEqual([]);
+    expect(world.acked.orders).toBe(2);
+  });
+});
+
 describe('what is sent', () => {
   test('a kind that is switched off is acknowledged without being sent', async () => {
     const world = new World({ kinds: ['order_attention', 'amount_changed'] });

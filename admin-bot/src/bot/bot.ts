@@ -1,6 +1,7 @@
 // The admin bot's answers to what people write to it. The bot exists to post notices; it takes no orders. So this file is
 // small on purpose:
-// - In a configured chat it answers `/start`, `/help` and `/status`, and nothing else. It never repeats what was written.
+// - In a configured chat it answers `/start`, `/help` and `/status` (which name the kinds THAT chat gets), and nothing else.
+//   It never repeats what was written.
 // - In any other chat it says one fixed sentence, at most once a day per chat, and nothing else.
 // - `/id` tells the id of the chat it was asked in, in any chat (an id is no secret, and the owner needs it to configure the
 //   bot), at most once a minute per chat.
@@ -14,14 +15,14 @@ import {
   type TelegramUpdate,
   userTag,
 } from '@gsm-bots/shared';
-import type { Config } from '../config';
+import type { Config, NotifyChat } from '../config';
 import type { FeedStatus } from '../notices';
 import { type Screen, helpScreen, idScreen, privateScreen, statusScreen } from './screens';
 
 /** What the bot is built from. */
 export interface AdminBotDeps {
   readonly api: TelegramApi;
-  readonly config: { readonly notify: Pick<Config['notify'], 'chatIds' | 'kinds'> };
+  readonly config: { readonly notify: Pick<Config['notify'], 'chats'> };
   readonly logger: Logger;
   /** The bot's own username, without `@` (commands may be written `/status@name`). */
   readonly username: string;
@@ -40,7 +41,8 @@ const MAX_CHATS_REMEMBERED = 10_000;
 /** The bot of the shop's staff notices, as far as incoming messages go. */
 export class AdminBot {
   private readonly queue = new KeyedSerialQueue(5);
-  private readonly chats: ReadonlySet<number>;
+  /** The configured chats by id. */
+  private readonly chats: ReadonlyMap<number, NotifyChat>;
   /** Answers to commands in one configured chat: a small burst, then one every ten seconds. */
   private readonly commandLimit: RateLimiter;
   /** The "private" sentence: once a day per chat. */
@@ -51,7 +53,7 @@ export class AdminBot {
 
   constructor(private readonly deps: AdminBotDeps) {
     const now = deps.now ?? Date.now;
-    this.chats = new Set(deps.config.notify.chatIds);
+    this.chats = new Map(deps.config.notify.chats.map((chat) => [chat.id, chat]));
     this.commandLimit = new RateLimiter({ capacity: 5, refillPerSecond: 1 / 10 }, now);
     this.privateLimit = new RateLimiter(
       { capacity: 1, refillPerSecond: 1 / 86_400, maxKeys: MAX_CHATS_REMEMBERED },
@@ -86,7 +88,7 @@ export class AdminBot {
 
     const command = this.commandOf(message.text?.trim());
     const key = String(chat.id);
-    const configured = this.chats.has(chat.id);
+    const configured = this.chats.get(chat.id);
     if (configured) this.deps.onChatSeen?.(chat.id);
 
     let answer: Screen | undefined;
@@ -97,10 +99,10 @@ export class AdminBot {
       const addressed = chat.type === 'private' || command !== undefined;
       if (addressed && this.privateLimit.take(key).allowed) answer = privateScreen();
     } else if (command === 'start' || command === 'help') {
-      if (this.commandLimit.take(key).allowed) answer = helpScreen(this.deps.config.notify.kinds);
+      if (this.commandLimit.take(key).allowed) answer = helpScreen(configured);
     } else if (command === 'status') {
       if (this.commandLimit.take(key).allowed) {
-        answer = statusScreen({ kinds: this.deps.config.notify.kinds, ...this.deps.status() });
+        answer = statusScreen({ kinds: configured.kinds, later: configured.later, ...this.deps.status() });
       }
     }
     // Everything else, in a configured chat too, gets no answer: the bot never repeats or comments what people write.

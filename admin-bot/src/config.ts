@@ -6,6 +6,30 @@ import { KNOWN_KINDS, type KnownKind } from './backend/schemas';
 /** How the bot receives updates. */
 export type UpdatesMode = 'polling' | 'webhook';
 
+/**
+ * One chat that receives notices, with the kinds it gets once `NOTICE_KINDS` and the chats' own lists are put together.
+ */
+export interface NotifyChat {
+  /** A person's private chat (positive id) or a staff group (negative id). */
+  readonly id: number;
+  /** The kinds of {@link KNOWN_KINDS} the chat gets, in their fixed order. */
+  readonly kinds: readonly KnownKind[];
+  /** Whether the chat also gets a kind this version does not know by name (one a newer backend adds). */
+  readonly later: boolean;
+}
+
+/**
+ * Whether a chat gets notices of a kind.
+ *
+ * @param chat the chat's kinds
+ * @param kind the kind of a notice, known to this version or not
+ */
+export function chatWants(chat: Pick<NotifyChat, 'kinds' | 'later'>, kind: string): boolean {
+  return (KNOWN_KINDS as readonly string[]).includes(kind)
+    ? (chat.kinds as readonly string[]).includes(kind)
+    : chat.later;
+}
+
 /** Everything the bot reads from its environment. */
 export interface Config {
   readonly logLevel: LogLevel;
@@ -26,10 +50,8 @@ export interface Config {
     readonly timeoutMs: number;
   };
   readonly notify: {
-    /** The chats that receive the notices: a person's private chat (positive id) or a staff group (negative id). */
-    readonly chatIds: readonly number[];
-    /** The kinds that are sent. `null`: every kind, also one this version does not know by name. */
-    readonly kinds: readonly KnownKind[] | null;
+    /** The chats that receive notices, each with the kinds it gets. */
+    readonly chats: readonly NotifyChat[];
     /** The least seconds between two messages to one chat. */
     readonly sendIntervalSeconds: number;
     /** Seconds between two reads of the notice feed when nothing waits. */
@@ -90,29 +112,58 @@ function origin(env: Env, name: string, allowHttp: boolean): string {
   return url.origin;
 }
 
-/** The most chats one bot serves: each gets every notice, and Telegram limits what one bot may send in all. */
+/** The most chats one bot serves: Telegram limits what one bot may send in all. */
 export const MAX_NOTIFY_CHATS = 20;
 
+/** In a chat's own list: every kind that no chat of the configuration names, among them a kind added later. */
+export const OTHER_KINDS = 'other';
+
 /**
- * Reads the chats that receive the notices.
+ * Reads the chats that receive notices, and which kinds each one gets.
  *
- * @returns 1 to 20 different chat ids
+ * An entry is a chat id alone (the chat gets every kind), or a chat id, a colon and the chat's own kinds joined by `+`:
+ * `-100200300:amount_changed`. The word `other` in such a list stands for every kind that no chat names, so
+ * `-100200300:amount_changed,-100200400:other` sends the changes of amounts to one group and everything else to the
+ * other. A kind that `NOTICE_KINDS` leaves off goes to no chat, whatever a chat lists.
+ *
+ * @param on the kinds `NOTICE_KINDS` switches on; `null` for every kind
+ * @returns 1 to 20 different chats
  * @throws {ConfigError} without the value that was wrong: a chat id is kept out of everything the program prints
  */
-function chatIds(env: Env): readonly number[] {
-  const shape = `NOTIFY_CHAT_IDS must be 1 to ${MAX_NOTIFY_CHATS} chat ids separated by commas (whole numbers; the id of a group is negative).`;
+function chats(env: Env, on: readonly KnownKind[] | null): readonly NotifyChat[] {
+  const shape = `NOTIFY_CHAT_IDS must be 1 to ${MAX_NOTIFY_CHATS} chats separated by commas. A chat is its id (a whole number; the id of a group is negative), alone or followed by ":" and the kinds it gets joined by "+": ${KNOWN_KINDS.join(', ')}, or ${OTHER_KINDS} for every kind no chat names.`;
   const parts = text(env, 'NOTIFY_CHAT_IDS')
     .split(',')
     .map((part) => part.trim());
   if (parts.length > MAX_NOTIFY_CHATS) throw new ConfigError(shape);
-  const ids: number[] = [];
+  const allowed: readonly string[] = [...KNOWN_KINDS, OTHER_KINDS];
+  const entries: Array<{ readonly id: number; readonly own: readonly string[] | null }> = [];
   for (const part of parts) {
-    const id = /^-?[1-9]\d{0,15}$/.test(part) ? Number(part) : Number.NaN;
-    if (!Number.isSafeInteger(id)) throw new ConfigError(shape);
-    if (ids.includes(id)) throw new ConfigError('NOTIFY_CHAT_IDS names one chat twice.');
-    ids.push(id);
+    const match = /^(-?[1-9]\d{0,15})(?::([a-z_]+(?:\+[a-z_]+)*))?$/.exec(part);
+    const id = match ? Number(match[1]) : Number.NaN;
+    if (!match || !Number.isSafeInteger(id)) throw new ConfigError(shape);
+    if (entries.some((entry) => entry.id === id)) throw new ConfigError('NOTIFY_CHAT_IDS names one chat twice.');
+    const own = match[2] === undefined ? null : match[2].split('+');
+    if (own?.some((kind) => !allowed.includes(kind))) throw new ConfigError(shape);
+    entries.push({ id, own });
   }
-  return ids;
+  /** The kinds a chat names for itself: what `other` leaves out. */
+  const named = new Set(entries.flatMap((entry) => entry.own ?? []));
+  return entries.map(({ id, own }) => {
+    // A chat without a list gets everything; so does `other` for whatever no chat names.
+    const rest = own === null || own.includes(OTHER_KINDS);
+    const kinds = KNOWN_KINDS.filter(
+      (kind) =>
+        (own === null || own.includes(kind) || (rest && !named.has(kind))) && (on === null || on.includes(kind)),
+    );
+    const later = rest && on === null;
+    if (kinds.length === 0 && !later) {
+      throw new ConfigError(
+        'NOTIFY_CHAT_IDS names a chat that would get no notice: every kind of its list is off in NOTICE_KINDS or named by another chat.',
+      );
+    }
+    return { id, kinds, later };
+  });
 }
 
 /** Reads the kinds that are switched on; nothing set means every kind. */
@@ -192,8 +243,7 @@ export function loadConfig(env: Env): Config {
       timeoutMs: integer(env, 'BACKEND_TIMEOUT_MS', 15_000, 1_000, 60_000),
     },
     notify: {
-      chatIds: chatIds(env),
-      kinds: kinds(env),
+      chats: chats(env, kinds(env)),
       sendIntervalSeconds: integer(env, 'SEND_INTERVAL_SECONDS', 3, 1, 60),
       pollSeconds: integer(env, 'NOTICE_POLL_SECONDS', 3, 1, 300),
       protectContent: flag(env, 'PROTECT_CONTENT', true),

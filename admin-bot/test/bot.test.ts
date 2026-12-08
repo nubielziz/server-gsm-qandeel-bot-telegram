@@ -27,13 +27,31 @@ describe('a configured chat', () => {
     expect(world.backendCalls).toEqual([]);
   });
 
+  test('/help and /status name the kinds of the chat they are asked in', async () => {
+    const world = new World({
+      chats: [
+        { id: GROUP, kinds: ['amount_changed'], later: false },
+        { id: OWNER, kinds: ['order_new', 'order_completed', 'order_attention'], later: true },
+      ],
+    });
+    await world.say('/help', group, { id: 42, is_bot: false });
+    expect(world.texts(GROUP)[0]).toContain('This chat receives: changes of amounts.');
+    await world.say('/status', group, { id: 42, is_bot: false });
+    expect(world.texts(GROUP)[1]).toContain('This chat receives: changes of amounts.');
+    await world.say('/help');
+    expect(world.texts(OWNER)[0]).toContain(
+      'This chat receives: new orders, completed orders, orders that need attention, and any kind added later.',
+    );
+    expect(world.texts(OWNER)[0]).not.toContain('changes of amounts');
+  });
+
   test('/status tells how the bot is doing, and nothing of the shop', async () => {
     const world = new World();
     await world.say('/status');
     expect(world.texts().at(-1)).toBe(
       [
         '<b>Staff notice bot of the shop</b>',
-        'Notices on: new orders, completed orders, orders that need attention, changes of amounts, and any kind added later.',
+        'This chat receives: new orders, completed orders, orders that need attention, changes of amounts, and any kind added later.',
         'Last notice sent: none since the bot started',
         'Backend: not asked yet',
       ].join('\n'),
