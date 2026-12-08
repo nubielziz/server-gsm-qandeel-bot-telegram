@@ -335,15 +335,25 @@ export const SEARCH_SHOWN = 10;
  * The answer to a search by typed words or by a voice note: the best matches as buttons, best first.
  *
  * @param search `words`: what was typed, or what the speech service heard (text from outside: escaped here like every other
- *   value); `spoken`: true for a voice note; `notice`: add the line that says where a voice note is sent
+ *   value); `spoken`: true for a voice note; `lookingFor`: what a language model understood the sentence to ask for (also
+ *   text from outside); `notice`: add the line that says where a voice note is sent
  * @param rows the services found, at this account's prices
  */
 export function searchScreen(
-  search: { readonly words: string; readonly spoken: boolean; readonly notice?: boolean },
+  search: {
+    readonly words: string;
+    readonly spoken: boolean;
+    readonly lookingFor?: string;
+    readonly notice?: boolean;
+  },
   rows: readonly ServiceRow[],
 ): Screen {
   const words = truncate(search.words, 160);
-  const head = search.spoken ? html`🎙 I heard: <b>“${words}”</b>` : html`<b>Services matching “${words}”</b>`;
+  const heard = search.spoken ? html`🎙 I heard: <b>“${words}”</b>` : html`<b>Services matching “${words}”</b>`;
+  const head =
+    search.lookingFor === undefined
+      ? heard
+      : text(heard, html`🔎 Looking for: <b>${truncate(search.lookingFor, 60)}</b>`);
   const notice = search.notice === true ? [BLANK, html`<i>${TEXT.voiceNotice}</i>`] : [];
   const browse = [button('All groups', { kind: 'categories', page: 0 }), HOME];
   if (rows.length === 0) {
@@ -660,7 +670,7 @@ export const TEXT = {
   voiceFailed: 'I could not listen to that voice note right now. Try again, or type /find and the words.',
   voiceNothing: 'I could not make out any words. Try again in a quiet place, or type /find and the words.',
   voiceNotice:
-    'A voice note is turned into text by an outside speech service (OpenRouter). The shop does not keep the recording or the text.',
+    'A voice note is turned into text and read by outside AI services (through OpenRouter) to find the service you mean. The shop does not keep the recording or the text.',
 } as const;
 
 /**

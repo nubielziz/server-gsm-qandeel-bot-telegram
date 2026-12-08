@@ -1,13 +1,16 @@
 # Voice search for the user bot: an addition to compose.prod.yaml, used only once the OpenRouter key exists as a file.
 #   docker compose -f deploy/compose.prod.yaml -f deploy/compose.voice.yaml --env-file deploy/.env up -d --build user-bot
 # Without this file the bot runs as before and answers a voice note like any other non-text message. With it the bot makes
-# one more kind of outgoing call: https://openrouter.ai, with the recording of a voice note. Values come from deploy/.env;
-# the key is the file deploy/secrets/openrouter_api_key (deploy/README.md, "Voice search"). Nothing here is a secret.
+# one more kind of outgoing call: https://openrouter.ai, with the recording of a voice note and then with its text. Values
+# come from deploy/.env; the key is the file deploy/secrets/openrouter_api_key (deploy/README.md, "Voice search"). Nothing
+# here is a secret.
 services:
   user-bot:
     environment:
       VOICE_SEARCH: 'true'
       VOICE_MODEL: ${VOICE_MODEL:-microsoft/mai-transcribe-2.5}
+      # The language model that turns what was heard into search phrases; `off` searches the words only.
+      VOICE_MEANING_MODEL: ${VOICE_MEANING_MODEL:-deepseek/deepseek-v4.1-flash}
       VOICE_MAX_SECONDS: ${VOICE_MAX_SECONDS:-20}
       VOICE_DATA_COLLECTION: ${VOICE_DATA_COLLECTION:-deny}
       # A trial: only these Telegram user ids may search by voice. Empty = every connected account.

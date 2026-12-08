@@ -5,6 +5,7 @@ import { BackendClient } from './backend/client';
 import { UserBot } from './bot/bot';
 import { loadConfig } from './config';
 import { NoticeFeed } from './notices';
+import { OpenRouterInterpreter } from './voice/interpreter';
 import { OpenRouterTranscriber } from './voice/transcriber';
 
 /** The command menu Telegram shows in the chat. */
@@ -56,6 +57,17 @@ async function main(): Promise<void> {
               dataCollection: config.voice.dataCollection,
               logger,
             }),
+            ...(config.voice.meaningModel === undefined
+              ? {}
+              : {
+                  interpreter: new OpenRouterInterpreter({
+                    apiKey: config.voice.apiKey,
+                    model: config.voice.meaningModel,
+                    timeoutMs: config.voice.meaningTimeoutMs,
+                    dataCollection: config.voice.dataCollection,
+                    logger,
+                  }),
+                }),
             settings: config.voice,
           },
         }
@@ -63,7 +75,13 @@ async function main(): Promise<void> {
   });
   logger.info(
     config.voice ? 'Voice search is on.' : 'Voice search is off.',
-    config.voice ? { model: config.voice.model, trial: config.voice.onlyUserIds !== undefined } : {},
+    config.voice
+      ? {
+          model: config.voice.model,
+          meaning: config.voice.meaningModel ?? 'off',
+          trial: config.voice.onlyUserIds !== undefined,
+        }
+      : {},
   );
   const feed = new NoticeFeed({
     api,

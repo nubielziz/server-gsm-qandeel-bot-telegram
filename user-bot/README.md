@@ -48,24 +48,38 @@ iPhone 14 from T-Mobile", and gets the matching services as buttons, with the se
    or account. With `VOICE_DATA_COLLECTION=deny` (the default) OpenRouter may only route to a provider that does not keep
    or train on what it is sent; if the model has no such provider the call is refused (a `404` in the log), and the
    owner chooses between `allow` and another model.
-4. **The search** is the backend's (`GET .../services/search?q=&spoken=true`): it reduces the sentence to its search
-   words with plain code and answers the services this account may buy, at its prices. `/find` uses the same route with
-   the typed words.
+4. **The meaning** of the sentence is asked of a small language model, also through OpenRouter
+   (`POST /api/v1/chat/completions`, `deepseek/deepseek-v4.1-flash` unless `VOICE_MEANING_MODEL` names another; `off`
+   skips the step). Sent: the transcript, as a JSON value marked as data, beside a fixed instruction
+   (`src/voice/interpreter.ts`). Asked back: at most three search phrases, the most exact first. "Hello, send me
+   activation iCloud, I guess" becomes `icloud activation lock removal`, `icloud activation`, `icloud`; "my Samsung asks
+   for the old Google account after a reset" becomes `samsung frp`. The step has four seconds
+   (`VOICE_MEANING_TIMEOUT_MS`); without an answer the search goes on with the words of the sentence.
+5. **The search** is the backend's (`GET .../services/search?q=&spoken=true&phrases=`): the phrases are searched first, in
+   order; when none finds anything, the sentence is reduced to its search words with plain code. It answers the services
+   this account may buy, at its prices. `/find` uses the same route with the typed words, and no model.
 
-What was heard is text from outside, and is treated as nothing more than a search query:
+The answer shows both: `I heard: "…"` and, when the model named something, `Looking for: …`.
 
-- it is never read as a command, a button, an answer of an order form or a confirmation: saying "confirm" confirms
+What was heard, and what the model made of it, are text from outside and are treated as nothing more than search queries:
+
+- neither is ever read as a command, a button, an answer of an order form or a confirmation: saying "confirm" confirms
   nothing, and while an order form is open a voice note is not even downloaded;
-- no language model reads it, so spoken instructions have nothing to act on;
-- it is shown escaped, cut to 300 characters, and is not written to the log (the log holds the length of the note, the
-  time it took and how many services were found) or stored anywhere;
-- a failure of the speech service is answered with "type /find instead" and does not count against the person.
+- the model only rewrites a sentence into search words. It has no tools, sees no account and no catalog, and its answer
+  is held to a strict shape before it is used (`cleanPhrases`: at most three phrases of letters, digits, spaces and
+  `& + . -`), by the bot and again by the backend. A sentence spoken to trick it can at worst produce a list of the
+  wrong services;
+- both are shown escaped and are not written to the log (the log holds the length of the note, the time it took, how many
+  phrases and how many services) or stored anywhere;
+- a failure of the speech service is answered with "type /find instead" and does not count against the person; a failure
+  of the language model is not noticed by the person at all.
 
-The first voice answer a person gets, and `/help`, say that a voice note is turned into text by an outside speech
-service. The shop's privacy page should say the same (OpenRouter and the model's provider as processors of the
-recording).
+The first voice answer a person gets, and `/help`, say that a voice note is turned into text and read by outside AI
+services. The shop's privacy page should say the same (OpenRouter and the providers of the two models as processors of
+the recording and of its text).
 
-Cost: the model is billed by the length of the audio; a 20 second cap and 600 notes an hour bound it. Set a spending
+Cost: the speech model is billed by the length of the audio, the language model by a few hundred words a note (far
+less than the speech); a 20 second cap and 600 notes an hour bound both. Set a spending
 limit on the OpenRouter key itself as well: it is the one limit the bot cannot get around.
 
 ## How an order is kept safe
@@ -105,7 +119,7 @@ limit on the OpenRouter key itself as well: it is the one limit the bot cannot g
   used only when it is a plain path of the shop.
 - **Logs** hold no message text, no result, no token and no Telegram id (a salted hash stands in for the person).
 - **Voice notes** (when voice search is on) are size-capped, held in memory only, sent to one fixed HTTPS address, and
-  what comes back is only ever a search query ("Voice search" above). The OpenRouter key is a secret of its own, read
+  what comes back, from the speech model and from the language model, is only ever a search query ("Voice search" above). The OpenRouter key is a secret of its own, read
   only when voice search is on, never logged, and never follows a redirect.
 - **No inbound port in polling mode** (the default): the bot only makes outgoing calls. In webhook mode the request must
   carry Telegram's secret header, compared in constant time; the body is size-limited and schema-checked.
@@ -130,23 +144,23 @@ Only one copy of the bot may run with one token in polling mode.
 The bot calls these routes and nothing else (shapes: `src/backend/schemas.ts`; errors are problem+json with a `code`).
 Every request carries `X-Bot-Signature`.
 
-| Route                                                  | Purpose                                                                                                 |
-| ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------- |
-| `POST /bot/v1/links`                                   | Claim a connect code for a Telegram user. `410 TOKEN_INVALID` for a bad code.                           |
-| `DELETE /bot/v1/users/:telegramUserId/link`            | Disconnect.                                                                                             |
-| `PUT /bot/v1/users/:telegramUserId/reachable`          | The person blocked or unblocked the bot.                                                                |
-| `GET /bot/v1/users/:telegramUserId/account`            | The account, its wallet, and whether it may order here. `404 NOT_LINKED`.                               |
-| `GET /bot/v1/users/:telegramUserId/categories`         | Service groups this account sees.                                                                       |
-| `GET /bot/v1/users/:telegramUserId/services`           | Services at this account's prices (`categoryId`, `q`, `_start`, `_end`; total in `x-total-count`).      |
-| `GET /bot/v1/users/:telegramUserId/services/search`    | At most ten services that match `q` (1 to 300 characters), best first; `spoken=true` for a transcript.  |
-| `GET /bot/v1/users/:telegramUserId/services/:id`       | One service with its order form.                                                                        |
-| `GET /bot/v1/users/:telegramUserId/orders`             | The account's orders (`q`, `_start`, `_end`).                                                           |
-| `GET /bot/v1/users/:telegramUserId/orders/:id`         | One order with its result.                                                                              |
-| `POST /bot/v1/users/:telegramUserId/orders/quote`      | What these answers would cost now; for a retail rank it also prepares the checkout. Nothing is charged. |
-| `POST /bot/v1/users/:telegramUserId/orders`            | Place an order from the balance; `Idempotency-Key` required.                                            |
-| `POST /bot/v1/users/:telegramUserId/orders/:id/cancel` | Cancel an order that is not sent yet.                                                                   |
-| `GET /bot/v1/notices`                                  | Notices waiting to be sent.                                                                             |
-| `POST /bot/v1/notices/ack`                             | How far each stream of the feed has been dealt with.                                                    |
+| Route                                                  | Purpose                                                                                                                                                            |
+| ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `POST /bot/v1/links`                                   | Claim a connect code for a Telegram user. `410 TOKEN_INVALID` for a bad code.                                                                                      |
+| `DELETE /bot/v1/users/:telegramUserId/link`            | Disconnect.                                                                                                                                                        |
+| `PUT /bot/v1/users/:telegramUserId/reachable`          | The person blocked or unblocked the bot.                                                                                                                           |
+| `GET /bot/v1/users/:telegramUserId/account`            | The account, its wallet, and whether it may order here. `404 NOT_LINKED`.                                                                                          |
+| `GET /bot/v1/users/:telegramUserId/categories`         | Service groups this account sees.                                                                                                                                  |
+| `GET /bot/v1/users/:telegramUserId/services`           | Services at this account's prices (`categoryId`, `q`, `_start`, `_end`; total in `x-total-count`).                                                                 |
+| `GET /bot/v1/users/:telegramUserId/services/search`    | At most ten services that match `q` (1 to 300 characters), best first; `spoken=true` for a transcript; `phrases` (up to three, joined by `\|`) are searched first. |
+| `GET /bot/v1/users/:telegramUserId/services/:id`       | One service with its order form.                                                                                                                                   |
+| `GET /bot/v1/users/:telegramUserId/orders`             | The account's orders (`q`, `_start`, `_end`).                                                                                                                      |
+| `GET /bot/v1/users/:telegramUserId/orders/:id`         | One order with its result.                                                                                                                                         |
+| `POST /bot/v1/users/:telegramUserId/orders/quote`      | What these answers would cost now; for a retail rank it also prepares the checkout. Nothing is charged.                                                            |
+| `POST /bot/v1/users/:telegramUserId/orders`            | Place an order from the balance; `Idempotency-Key` required.                                                                                                       |
+| `POST /bot/v1/users/:telegramUserId/orders/:id/cancel` | Cancel an order that is not sent yet.                                                                                                                              |
+| `GET /bot/v1/notices`                                  | Notices waiting to be sent.                                                                                                                                        |
+| `POST /bot/v1/notices/ack`                             | How far each stream of the feed has been dealt with.                                                                                                               |
 
 The shop also needs the page `SHOP_CONNECT_PATH` names (default `/en/account/telegram`, Account → Telegram): a **Connect
 Telegram** button that asks the API for a one-time link (`https://t.me/<bot>?start=<code>`) and opens it.
@@ -163,6 +177,6 @@ src/bot/fields.ts      checks of typed answers (IMEI…)
 src/bot/callbacks.ts   button data, encoded and decoded
 src/bot/state.ts       the order form in progress (memory, 15 minutes)
 src/notices.ts         the notice feed
-src/voice/             speech to text through OpenRouter, and the list of trade words sent with it
+src/voice/             speech to text and the meaning of a sentence, both through OpenRouter; the trade words
 test/                  a fake Telegram and a fake backend; the fake backend checks signatures
 ```

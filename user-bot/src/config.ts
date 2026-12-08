@@ -59,8 +59,15 @@ export interface VoiceConfig {
   readonly maxSeconds: number;
   /** The timeout of one transcription, in milliseconds. */
   readonly timeoutMs: number;
-  /** `deny`: only providers that do not keep or train on the audio. */
+  /** `deny`: only providers that do not keep or train on the audio or the text. */
   readonly dataCollection: 'deny' | 'allow';
+  /**
+   * The language model that turns what was heard into search phrases, as OpenRouter names it; absent when that step is
+   * switched off (`VOICE_MEANING_MODEL=off`) and the words of the sentence are searched as they are.
+   */
+  readonly meaningModel?: string;
+  /** The timeout of that step, in milliseconds: short, because the search works without it. */
+  readonly meaningTimeoutMs: number;
   /** Voice notes one person may send a minute and a day, and all people together an hour (the bill's ceiling). */
   readonly perMinute: number;
   readonly perDay: number;
@@ -138,6 +145,10 @@ function voice(env: Env): VoiceConfig | undefined {
   if (!/^[a-z0-9][a-z0-9._-]{0,63}\/[a-z0-9][a-z0-9._:-]{0,95}$/.test(model)) {
     throw new ConfigError('VOICE_MODEL must be a model name such as microsoft/mai-transcribe-2.5.');
   }
+  const meaningModel = text(env, 'VOICE_MEANING_MODEL', 'deepseek/deepseek-v4.1-flash');
+  if (meaningModel !== 'off' && !/^[a-z0-9][a-z0-9._-]{0,63}\/[a-z0-9][a-z0-9._:-]{0,95}$/.test(meaningModel)) {
+    throw new ConfigError('VOICE_MEANING_MODEL must be a model name such as deepseek/deepseek-v4.1-flash, or off.');
+  }
   const dataCollection = text(env, 'VOICE_DATA_COLLECTION', 'deny');
   if (dataCollection !== 'deny' && dataCollection !== 'allow') {
     throw new ConfigError('VOICE_DATA_COLLECTION must be deny or allow.');
@@ -160,6 +171,8 @@ function voice(env: Env): VoiceConfig | undefined {
     maxSeconds: integer(env, 'VOICE_MAX_SECONDS', 20, 3, 60),
     timeoutMs: integer(env, 'VOICE_TIMEOUT_MS', 20_000, 2_000, 60_000),
     dataCollection,
+    ...(meaningModel === 'off' ? {} : { meaningModel }),
+    meaningTimeoutMs: integer(env, 'VOICE_MEANING_TIMEOUT_MS', 4_000, 1_000, 15_000),
     perMinute: integer(env, 'LIMIT_VOICE_PER_MINUTE', 6, 1, 60),
     perDay: integer(env, 'LIMIT_VOICE_PER_DAY', 60, 1, 10_000),
     perHourAll: integer(env, 'LIMIT_VOICE_PER_HOUR_ALL', 600, 1, 100_000),

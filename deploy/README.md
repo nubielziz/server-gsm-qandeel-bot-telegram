@@ -73,8 +73,9 @@ The user bot can search the services from a voice note (`user-bot/README.md`, "V
 steps are done; the bot then also calls `https://openrouter.ai`.
 
 1. Deploy the backend release that has `GET /bot/v1/users/:telegramUserId/services/search` first. `/find` needs it too.
-2. At OpenRouter make an API key for this bot alone, with a spending limit, and check that the account may use the model
-   (`microsoft/mai-transcribe-2.5`) under its privacy settings.
+2. At OpenRouter make an API key for this bot alone, with a spending limit, and check that the account may use the two
+   models (`microsoft/mai-transcribe-2.5` for speech, `deepseek/deepseek-v4.1-flash` for the meaning) under its privacy
+   settings.
 3. Put the key in a file, as with the other secrets (in an editor, not on a command line):
 
    ```sh
@@ -89,7 +90,8 @@ steps are done; the bot then also calls `https://openrouter.ai`.
    docker compose -f deploy/compose.prod.yaml -f deploy/compose.voice.yaml --env-file deploy/.env up -d --build user-bot
    ```
 
-   The log says `Voice search is on.` Send the bot a voice note. A refusal of the speech service is one log line with its
+   The log says `Voice search is on.` with the two models (`meaning` is the language model that reads the sentence;
+   `VOICE_MEANING_MODEL=off` in `deploy/.env` switches that step off). Send the bot a voice note. A refusal of the speech service is one log line with its
    status and reason (`401`: the key; `402`: no credit; `404`: no provider of the model under `VOICE_DATA_COLLECTION=deny`
    or the account's privacy settings; `400`: the model does not take this audio).
 

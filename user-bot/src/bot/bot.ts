@@ -22,6 +22,7 @@ import {
 import { BackendError, type BackendClient, type OrderInput } from '../backend/client';
 import type { Quote, ServiceDetail } from '../backend/schemas';
 import type { Config, VoiceConfig } from '../config';
+import { type Interpreter, cleanPhrases } from '../voice/interpreter';
 import { TranscribeError, type Transcriber } from '../voice/transcriber';
 import { type Action, decode } from './callbacks';
 import { MAX_ANSWER_LENGTH, checkAnswer, matchingOptions } from './fields';
@@ -60,6 +61,8 @@ import { DraftStore, type OrderDraft, randomHex } from './state';
 /** The search by voice note: the speech service and the limits of its use. */
 export interface VoiceDeps {
   readonly transcriber: Transcriber;
+  /** Absent when no language model reads what was heard: the words of the sentence are then searched as they are. */
+  readonly interpreter?: Interpreter;
   readonly settings: Pick<VoiceConfig, 'maxSeconds' | 'perMinute' | 'perDay' | 'perHourAll' | 'onlyUserIds'>;
 }
 
@@ -524,6 +527,17 @@ export class UserBot {
   // ---------------------------------------------------------------------------------------------------------------------
   // Voice search
 
+  /** Searches a transcript with the phrases understood from it; a backend that refuses the phrases is asked without them. */
+  private async searchSpoken(userId: number, heard: string, phrases: readonly string[]) {
+    try {
+      return await this.deps.backend.searchServices(userId, { q: heard, spoken: true, phrases });
+    } catch (error) {
+      if (!(error instanceof BackendError) || error.code !== 'VALIDATION_FAILED' || phrases.length === 0) throw error;
+      this.logger.warn('The backend refused the search phrases; the words of the sentence are searched instead.');
+      return this.deps.backend.searchServices(userId, { q: heard, spoken: true });
+    }
+  }
+
   /** Whether this person may search by voice: the feature is on, and a trial list, when there is one, names them. */
   private voiceOpenTo(userId: number): boolean {
     const only = this.deps.voice?.settings.onlyUserIds;
@@ -535,8 +549,9 @@ export class UserBot {
    *
    * Why the order of the checks: nothing is downloaded and nothing is paid for until the note is short enough (by Telegram's
    * word), the chat is connected to an account that may be used, and the limits allow it. The download then counts the bytes
-   * itself. What was heard is text from outside: it is shown escaped, sent to the backend as a search query and nothing else,
-   * never written to the log, and never read as a command, an answer of an order form or a confirmation.
+   * itself. What was heard is text from outside, and so is what a language model makes of it: both are shown escaped, sent to
+   * the backend as search queries and nothing else, never written to the log, and never read as a command, an answer of an
+   * order form or a confirmation.
    */
   private async onVoice(turn: Turn, note: TelegramVoice): Promise<void> {
     const voice = this.deps.voice;
@@ -587,12 +602,17 @@ export class UserBot {
     }
     if (!/[\p{L}\p{N}]/u.test(heard)) return this.show(turn, noteScreen(TEXT.voiceNothing));
 
-    const rows = await this.deps.backend.searchServices(turn.userId, { q: heard, spoken: true });
+    // What the sentence means, as two or three search phrases. Never an action: like the transcript, the phrases go to the
+    // search and nowhere else. No phrases (no model, no answer in time, no service asked for) leaves the words of the sentence.
+    // Held to the shape of search words here as well, whatever the interpreter is.
+    const phrases = voice.interpreter ? cleanPhrases(await voice.interpreter.phrases(heard)) : [];
+    const rows = await this.searchSpoken(turn.userId, heard, phrases);
     // The numbers of a search, never its words.
     this.logger.info('A voice note was searched.', {
       user: turn.tag,
       seconds: note.duration,
       ms: this.now() - startedAt,
+      phrases: phrases.length,
       results: rows.length,
     });
     const notice = !this.voiceNoticed.has(turn.userId);
@@ -600,7 +620,11 @@ export class UserBot {
       if (this.voiceNoticed.size >= MAX_VOICE_NOTICED) this.voiceNoticed.clear();
       this.voiceNoticed.add(turn.userId);
     }
-    await this.show(turn, searchScreen({ words: heard, spoken: true, notice }, rows));
+    const lookingFor = phrases[0];
+    await this.show(
+      turn,
+      searchScreen({ words: heard, spoken: true, notice, ...(lookingFor === undefined ? {} : { lookingFor }) }, rows),
+    );
   }
 
   // ---------------------------------------------------------------------------------------------------------------------

@@ -174,19 +174,25 @@ export class BackendClient {
    * Searches the services by typed words or by the transcript of a voice note, best match first, at this account's prices.
    *
    * @param search `q`: the words (at most 300 characters); `spoken`: true for a transcript, which the backend first reduces to
-   *   the words worth searching for
+   *   the words worth searching for; `phrases`: what a language model made of a spoken sentence (at most three, already held
+   *   to the shape of search words), searched before the words of `q`
    * @returns at most ten services; none when nothing matched
    */
   async searchServices(
     telegramUserId: number,
-    search: { readonly q: string; readonly spoken: boolean },
+    search: { readonly q: string; readonly spoken: boolean; readonly phrases?: readonly string[] },
   ): Promise<readonly ServiceRow[]> {
     return read(
       z.array(serviceRowSchema).max(50),
       await this.json({
         method: 'GET',
         path: `${user(telegramUserId)}/services/search`,
-        query: { q: search.q, ...(search.spoken ? { spoken: 'true' } : {}) },
+        query: {
+          q: search.q,
+          ...(search.spoken ? { spoken: 'true' } : {}),
+          // A phrase never holds `|` (`cleanPhrases`), so it can join them.
+          ...(search.phrases && search.phrases.length > 0 ? { phrases: search.phrases.join('|') } : {}),
+        },
       }),
     );
   }

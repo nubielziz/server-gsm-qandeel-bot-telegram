@@ -96,8 +96,14 @@ export class World {
   readonly transcribed: number[] = [];
   /** The true size of the next voice file on Telegram's side, whatever the message claims. */
   voiceBytes = 4000;
+  /** What the fake language model makes of the next sentence. */
+  understood: string[] = [];
+  /** The sentences the language model was given. */
+  readonly interpreted: string[] = [];
   /** The searches the fake backend was asked for. */
-  readonly searches: Array<{ q: string | null; spoken: string | null }> = [];
+  readonly searches: Array<{ q: string | null; spoken: string | null; phrases?: string }> = [];
+  /** Makes the fake backend refuse a search that carries phrases. */
+  refusePhrases = false;
   /** How many services a search finds. */
   found = 1;
   /** Every line the bot logged, as one text: nothing a person said may be in it. */
@@ -108,7 +114,15 @@ export class World {
   constructor(
     limits: { userBurst?: number; ordersPerHour?: number; linkAttemptsPerHour?: number } = {},
     voice:
-      | { maxSeconds?: number; perMinute?: number; perDay?: number; perHourAll?: number; onlyUserIds?: Set<number> }
+      | {
+          maxSeconds?: number;
+          perMinute?: number;
+          perDay?: number;
+          perHourAll?: number;
+          onlyUserIds?: Set<number>;
+          /** False: no language model reads what was heard. */
+          interpreter?: boolean;
+        }
       | false = {},
   ) {
     const logger = createLogger({
@@ -178,6 +192,16 @@ export class World {
         : {
             voice: {
               transcriber,
+              ...(voice.interpreter === false
+                ? {}
+                : {
+                    interpreter: {
+                      phrases: (transcript: string) => {
+                        this.interpreted.push(transcript);
+                        return Promise.resolve(this.understood);
+                      },
+                    },
+                  }),
               settings: {
                 maxSeconds: voice.maxSeconds ?? 20,
                 perMinute: voice.perMinute ?? 6,
@@ -361,7 +385,13 @@ export class World {
       return Response.json([{ ...row, price: this.price }], { headers: { 'x-total-count': '1' } });
     }
     if (rest === 'services/search') {
-      this.searches.push({ q: url.searchParams.get('q'), spoken: url.searchParams.get('spoken') });
+      const phrases = url.searchParams.get('phrases');
+      this.searches.push({
+        q: url.searchParams.get('q'),
+        spoken: url.searchParams.get('spoken'),
+        ...(phrases === null ? {} : { phrases }),
+      });
+      if (phrases !== null && this.refusePhrases) return this.problem(422, 'VALIDATION_FAILED');
       const {
         info: _i,
         minQty: _a,
