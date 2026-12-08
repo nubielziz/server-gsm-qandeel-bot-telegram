@@ -4,10 +4,11 @@
   "description": "The Telegram bots of the GSM project: one folder per bot, shared code in shared/.",
   "workspaces": [
     "shared",
-    "user-bot"
+    "user-bot",
+    "admin-bot"
   ],
   "scripts": {
-    "typecheck": "tsc --noEmit -p shared && tsc --noEmit -p user-bot",
+    "typecheck": "tsc --noEmit -p shared && tsc --noEmit -p user-bot && tsc --noEmit -p admin-bot",
     "lint": "eslint .",
     "format": "prettier --write .",
     "format:check": "prettier --check .",

@@ -213,3 +213,20 @@ describe('config', () => {
     ).toThrow(ConfigError);
   });
 });
+
+describe('message layout', () => {
+  // A message is built line by line in the source. A template that runs over several source lines would put the
+  // indentation of the source into the chat, and a formatter that reflows it would remove line breaks: neither may happen.
+  test('no message template of the bot runs over more than one source line', async () => {
+    const { Glob } = await import('bun');
+    const offenders: string[] = [];
+    for await (const file of new Glob('src/**/*.ts').scan({ cwd: `${import.meta.dir}/..`, absolute: true })) {
+      // Comments quote the template's name in backticks; only code is read.
+      const source = (await Bun.file(file).text()).replace(/^\s*(\/\/|\*|\/\*).*$/gm, '');
+      for (const match of source.matchAll(/(?<!`)\bhtml`([^`]*)`/g)) {
+        if (match[1]!.includes('\n')) offenders.push(`${file}: ${match[1]!.slice(0, 40)}`);
+      }
+    }
+    expect(offenders).toEqual([]);
+  });
+});

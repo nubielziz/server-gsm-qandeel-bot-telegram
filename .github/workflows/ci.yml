@@ -1,0 +1,70 @@
+# Continuous integration: what `bun run check` runs, and the two production images.
+#   check    types, lint, format and every test of the three packages
+#   images   each bot's image builds and passes its import check
+# No job reads a secret. The production server deploys a commit of main only after every job here succeeded for it.
+# Actions are pinned to a commit; the comment names the release that commit is.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  BUN_VERSION: 1.4.4
+
+jobs:
+  check:
+    name: Types, lint, format and tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      # Lifecycle scripts stay off: no dependency needs one, and a script of a package must never run on this machine.
+      - name: Install the dependencies the lock file names
+        run: bun install --frozen-lockfile --ignore-scripts
+      - name: Check
+        run: bun run check
+
+  images:
+    name: Production image (${{ matrix.bot }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        bot: [user-bot, admin-bot]
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build the image and run its import check
+        run: docker build -f ${{ matrix.bot }}/Dockerfile --target verify .
+      - name: Build the image the server runs
+        run: docker build -f ${{ matrix.bot }}/Dockerfile -t gsm-${{ matrix.bot }}:ci .
+      # With no configuration the program must stop with a configuration error, never start half-configured.
+      - name: The image refuses to start without its configuration
+        run: |
+          set +e
+          out=$(docker run --rm --read-only --cap-drop ALL --security-opt no-new-privileges gsm-${{ matrix.bot }}:ci 2>&1)
+          code=$?
+          echo "$out"
+          if [ "$code" -eq 0 ] || ! echo "$out" | grep -q "Configuration error"; then
+            echo "::error::The image started, or stopped without a configuration error (exit $code)."
+            exit 1
+          fi

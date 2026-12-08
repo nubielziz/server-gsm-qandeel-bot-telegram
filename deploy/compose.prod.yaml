@@ -1,0 +1,82 @@
+# The two bots in production, as a Compose project of their own beside the backend's (`gsm`).
+#   docker compose -f deploy/compose.prod.yaml --env-file deploy/.env up -d --build
+# Neither bot publishes a port: in polling mode they only make outgoing calls, to Telegram and to the API. They join the
+# backend's `edge` network, the one network of that stack that holds the API and has a way out to the internet, and call the
+# API by its service name. Values come from deploy/.env (template: deploy/.env.example); the four secrets are files under
+# deploy/secrets/ (deploy/README.md says how to make them). Nothing here is a secret.
+name: gsm-bots
+
+x-logging: &logging
+  driver: local
+  options:
+    max-size: '20m'
+    max-file: '5'
+
+# Each image runs as an unprivileged user, keeps no Linux capability, cannot gain a privilege, writes nothing to disk and is
+# bounded in memory and in processes.
+x-bot: &bot
+  restart: unless-stopped
+  init: true
+  read_only: true
+  tmpfs: [/tmp]
+  security_opt: ['no-new-privileges:true']
+  cap_drop: [ALL]
+  pids_limit: 256
+  mem_limit: ${BOT_MEM_LIMIT:-256m}
+  logging: *logging
+  networks: [api]
+
+services:
+  user-bot:
+    <<: *bot
+    image: ${USER_BOT_IMAGE:-gsm-user-bot:local}
+    build:
+      context: ..
+      dockerfile: user-bot/Dockerfile
+    environment:
+      UPDATES_MODE: polling
+      BACKEND_ORIGIN: http://api:3000
+      # The API is reached on the private Docker network, never over the internet.
+      BACKEND_ALLOW_HTTP: 'true'
+      SHOP_ORIGIN: ${SHOP_ORIGIN:?set SHOP_ORIGIN in deploy/.env}
+      PROTECT_RESULTS: ${USER_BOT_PROTECT_RESULTS:-false}
+      LOG_LEVEL: ${BOT_LOG_LEVEL:-info}
+      TELEGRAM_BOT_TOKEN_FILE: /run/secrets/user_bot_token
+      BOT_SERVICE_KEY_FILE: /run/secrets/user_bot_service_key
+    secrets: [user_bot_token, user_bot_service_key]
+
+  admin-bot:
+    <<: *bot
+    image: ${ADMIN_BOT_IMAGE:-gsm-admin-bot:local}
+    build:
+      context: ..
+      dockerfile: admin-bot/Dockerfile
+    environment:
+      UPDATES_MODE: polling
+      BACKEND_ORIGIN: http://api:3000
+      BACKEND_ALLOW_HTTP: 'true'
+      NOTIFY_CHAT_IDS: ${ADMIN_BOT_CHAT_IDS:?set ADMIN_BOT_CHAT_IDS in deploy/.env}
+      CONSOLE_ORIGIN: ${CONSOLE_ORIGIN:-}
+      NOTICE_KINDS: ${ADMIN_BOT_NOTICE_KINDS:-}
+      PROTECT_CONTENT: ${ADMIN_BOT_PROTECT_CONTENT:-true}
+      LOG_LEVEL: ${BOT_LOG_LEVEL:-info}
+      TELEGRAM_BOT_TOKEN_FILE: /run/secrets/admin_bot_token
+      BOT_SERVICE_KEY_FILE: /run/secrets/admin_bot_service_key
+    secrets: [admin_bot_token, admin_bot_service_key]
+
+# One value a file, no trailing newline, owned by uid 1000 (the `bun` user of the images) with mode 0400.
+secrets:
+  user_bot_token:
+    file: ./secrets/user_bot_token
+  user_bot_service_key:
+    file: ./secrets/user_bot_service_key
+  admin_bot_token:
+    file: ./secrets/admin_bot_token
+  admin_bot_service_key:
+    file: ./secrets/admin_bot_service_key
+
+networks:
+  # The backend stack's network that holds the API (`gsm_edge` when that project is named `gsm`).
+  api:
+    external: true
+    name: ${API_NETWORK:-gsm_edge}

@@ -44,6 +44,16 @@ const screen = (body: SafeHtml, keyboard?: InlineKeyboard): Screen => ({
 });
 const HOME: InlineButton = button('🏠 Menu', { kind: 'menu' });
 
+// A message is written one line a template and joined here, never as one template over several lines of source: the line
+// breaks a person sees are then the ones written in this file, whatever a formatter does to the source.
+/** An empty line between two parts of a message. */
+const BLANK: SafeHtml = html``;
+
+/** A message of several lines. */
+function text(...lines: SafeHtml[]): SafeHtml {
+  return joinHtml(lines);
+}
+
 const STATUS_MARK: Record<OrderStatus, string> = { pending: '🕒', processing: '⚙️', completed: '✅', rejected: '❌' };
 const STATUS_WORD: Record<OrderStatus, string> = {
   pending: 'Pending',
@@ -71,11 +81,16 @@ function pager(page: number, total: number, size: number, to: (page: number) => 
 /** Shown to a Telegram user who is not connected to an account. */
 export function connectScreen(connectUrl: string): Screen {
   return screen(
-    html`<b>Connect your account</b>
-
-      This bot works with your shop account. To connect it: 1. Sign in to the shop and open <b>Account → Settings</b>.
-      2. Press <b>Connect Telegram</b>. 3. Telegram opens this chat again and the bot is connected. The link works once
-      and for ten minutes. Never send it to anyone, and never type your password here: the bot will not ask for it.`,
+    text(
+      html`<b>Connect your account</b>`,
+      BLANK,
+      html`This bot works with your shop account. To connect it:`,
+      html`1. Sign in to the shop and open <b>Account → Settings</b>.`,
+      html`2. Press <b>Connect Telegram</b>.`,
+      html`3. Telegram opens this chat again and the bot is connected.`,
+      BLANK,
+      html`The link works once and for ten minutes. Never send it to anyone, and never type your password here: the bot will not ask for it.`,
+    ),
     [[link('Open the shop', connectUrl)]],
   );
 }
@@ -83,8 +98,12 @@ export function connectScreen(connectUrl: string): Screen {
 /** Shown after a connect link was accepted. */
 export function connectedScreen(accountName: string): Screen {
   return screen(
-    html`✅ <b>Connected.</b> This chat is now connected to the account <b>${accountName}</b>. You will get your notices
-      here. If this was not you, press Disconnect now and change your shop password.`,
+    text(
+      html`✅ <b>Connected.</b>`,
+      html`This chat is now connected to the account <b>${accountName}</b>. You will get your notices here.`,
+      BLANK,
+      html`If this was not you, press Disconnect now and change your shop password.`,
+    ),
     [[HOME], [button('Disconnect', { kind: 'unlinkAsk' })]],
   );
 }
@@ -99,9 +118,12 @@ export function linkRefusedScreen(connectUrl: string): Screen {
 
 /** The main menu. */
 export function menuScreen(account: Account, shopOrigin: string): Screen {
-  const head = html`<b>${account.name}</b> Balance: <b>${formatMoney(account.wallet.available, account.currency)}</b>`;
+  const head = text(
+    html`<b>${account.name}</b>`,
+    html`Balance: <b>${formatMoney(account.wallet.available, account.currency)}</b>`,
+  );
   if (!account.canOrder) return shopOnlyScreen(head, shopOrigin);
-  return screen(html`${head} What would you like to do?`, [
+  return screen(text(head, BLANK, html`What would you like to do?`), [
     [button('🛒 New order', { kind: 'categories', page: 0 }), button('📦 My orders', { kind: 'orders', page: 0 })],
     [button('💰 Balance', { kind: 'balance' }), button('❓ Help', { kind: 'help' })],
   ]);
@@ -115,8 +137,8 @@ export function menuScreen(account: Account, shopOrigin: string): Screen {
  * @param shopOrigin the origin of the shop
  */
 export function shopOnlyScreen(head: SafeHtml | undefined, shopOrigin: string): Screen {
-  const text = html`Your account orders in the shop. Here you get your notices and your balance.`;
-  return screen(head === undefined ? text : joinHtml([head, html``, text]), [
+  const note = html`Your account orders in the shop. Here you get your notices and your balance.`;
+  return screen(head === undefined ? note : text(head, BLANK, note), [
     [
       link('🛒 Order in the shop', `${shopOrigin}/en/services`),
       link('📦 My orders', `${shopOrigin}/en/account/orders`),
@@ -142,10 +164,21 @@ export function balanceScreen(account: Account, walletUrl: string): Screen {
 /** The help text. */
 export function helpScreen(shopUrl: string): Screen {
   return screen(
-    html`<b>Help</b> /menu - the main menu /order - place a new order /orders - your latest orders /balance - your
-      balance /find <i>words</i> - search the services /cancel - leave the order you are filling in /unlink - disconnect
-      this chat from your account Send an IMEI or an order number at any time to find that order. The bot never asks for
-      your password or a code from your email.`,
+    text(
+      html`<b>Help</b>`,
+      BLANK,
+      html`/menu - the main menu`,
+      html`/order - place a new order`,
+      html`/orders - your latest orders`,
+      html`/balance - your balance`,
+      html`/find <i>words</i> - search the services`,
+      html`/cancel - leave the order you are filling in`,
+      html`/unlink - disconnect this chat from your account`,
+      BLANK,
+      html`Send an IMEI or an order number at any time to find that order.`,
+      BLANK,
+      html`The bot never asks for your password or a code from your email.`,
+    ),
     [[link('Open the shop', shopUrl)], [HOME]],
   );
 }
@@ -159,7 +192,8 @@ function orderLine(order: OrderRow): string {
 /** A page of the account's orders. */
 export function ordersScreen(rows: readonly OrderRow[], total: number, page: number, title = 'Your orders'): Screen {
   if (rows.length === 0) {
-    return screen(html`<b>${title}</b> No orders here yet.`, [
+    const none = title === 'Your orders' ? 'No orders here yet.' : 'No orders found.';
+    return screen(text(html`<b>${title}</b>`, BLANK, html`${none}`), [
       [button('🛒 New order', { kind: 'categories', page: 0 })],
       [HOME],
     ]);
@@ -170,7 +204,7 @@ export function ordersScreen(rows: readonly OrderRow[], total: number, page: num
   const nav = pager(page, total, PAGE_SIZE, (to) => ({ kind: 'orders', page: to }));
   if (nav.length > 0) keyboard.push(nav);
   keyboard.push([HOME]);
-  return screen(html`<b>${title}</b> (${total}) Press an order to open it.`, keyboard);
+  return screen(text(html`<b>${title}</b> (${total})`, html`Press an order to open it.`), keyboard);
 }
 
 /** The body of an order: used by the order page and by the notice of a finished order. */
@@ -192,26 +226,23 @@ function orderBody(order: OrderDetail): SafeHtml {
   if (order.completedAt !== null) lines.push(html`Finished: ${when(order.completedAt)}`);
 
   if (order.status === 'completed' && order.result !== null) {
-    const text = [order.result.code, order.result.comment]
+    const produced = [order.result.code, order.result.comment]
       .filter((part): part is string => part !== null && part !== '')
       .join('\n');
-    if (text !== '') {
-      lines.push(
-        html` <b>Result</b>
-          <pre>${truncate(text, MAX_RESULT_LENGTH)}</pre>`,
-      );
-      if (text.length > MAX_RESULT_LENGTH)
+    if (produced !== '') {
+      lines.push(BLANK, html`<b>Result</b>`, html`<pre>${truncate(produced, MAX_RESULT_LENGTH)}</pre>`);
+      if (produced.length > MAX_RESULT_LENGTH)
         lines.push(html`The result is longer than one message. Open the order in the shop to read all of it.`);
     }
     if (order.result.hasFile) lines.push(html`📎 This order has a file. Download it from the order page in the shop.`);
   }
   if (order.status === 'rejected') {
-    lines.push(
-      order.rejectionReason === null || order.rejectionReason === ''
-        ? html` This order could not be completed.`
-        : html` <b>Reason</b>
-            ${truncate(order.rejectionReason, 1000)}`,
-    );
+    lines.push(BLANK);
+    if (order.rejectionReason === null || order.rejectionReason === '') {
+      lines.push(html`This order could not be completed.`);
+    } else {
+      lines.push(html`<b>Reason</b>`, html`${truncate(order.rejectionReason, 1000)}`);
+    }
   }
   return joinHtml(lines);
 }
@@ -232,14 +263,14 @@ export function orderNoticeScreen(order: OrderDetail): Screen {
 /** A notice of the account's inbox (a price change, an announcement, a low balance…). */
 export function inboxNoticeScreen(title: string, body: string, url: string | undefined): Screen {
   return screen(
-    html`🔔 <b>${truncate(title, 200)}</b> ${truncate(body, 3200)}`,
+    text(html`🔔 <b>${truncate(title, 200)}</b>`, BLANK, html`${truncate(body, 3200)}`),
     url === undefined ? undefined : [[link('Open in the shop', url)]],
   );
 }
 
 /** Asks before cancelling an order. */
 export function cancelAskScreen(orderId: number): Screen {
-  return screen(html`Cancel order <b>#${orderId}</b>? The amount on hold goes back to your balance.`, [
+  return screen(text(html`Cancel order <b>#${orderId}</b>?`, html`The amount on hold goes back to your balance.`), [
     [button('Yes, cancel it', { kind: 'cancelDo', orderId }), button('No, keep it', { kind: 'order', orderId })],
   ]);
 }
@@ -254,7 +285,7 @@ export function categoriesScreen(categories: readonly Category[], page: number):
   const nav = pager(page, categories.length, PAGE_SIZE, (to) => ({ kind: 'categories', page: to }));
   if (nav.length > 0) keyboard.push(nav);
   keyboard.push([HOME]);
-  return screen(html`<b>New order</b> Choose a group, or search with /find <i>words</i>.`, keyboard);
+  return screen(text(html`<b>New order</b>`, html`Choose a group, or search with /find <i>words</i>.`), keyboard);
 }
 
 /** A page of services: of one group, or the results of a search. */
@@ -266,7 +297,7 @@ export function servicesScreen(
   to: ((page: number) => Action) | undefined,
 ): Screen {
   if (rows.length === 0) {
-    return screen(html`<b>${title}</b> No services found.`, [
+    return screen(text(html`<b>${title}</b>`, BLANK, html`No services found.`), [
       [button('All groups', { kind: 'categories', page: 0 }), HOME],
     ]);
   }
@@ -281,11 +312,13 @@ export function servicesScreen(
     if (nav.length > 0) keyboard.push(nav);
   }
   keyboard.push([button('All groups', { kind: 'categories', page: 0 }), HOME]);
-  const more =
+  const head = html`<b>${title}</b> (${total})`;
+  return screen(
     to === undefined && total > rows.length
-      ? html` Showing the first ${rows.length} of ${total}. Add a word to narrow the search.`
-      : html``;
-  return screen(html`<b>${title}</b> (${total})${more}`, keyboard);
+      ? text(head, html`Showing the first ${rows.length} of ${total}. Add a word to narrow the search.`)
+      : head,
+    keyboard,
+  );
 }
 
 /** One service: its price, delivery time and description. */
@@ -296,12 +329,13 @@ export function serviceScreen(service: ServiceDetail, shopOrigin: string): Scree
     html`Price: <b>${formatMoney(service.price, service.currency)}</b>`,
   ];
   if (service.deliveryTime !== null && service.deliveryTime !== '') lines.push(html`Delivery: ${service.deliveryTime}`);
-  if (service.info !== null && service.info.trim() !== '') lines.push(html` ${truncate(service.info.trim(), 1500)}`);
+  if (service.info !== null && service.info.trim() !== '')
+    lines.push(BLANK, html`${truncate(service.info.trim(), 1500)}`);
   const keyboard: InlineButton[][] = [];
   if (service.orderable) {
     keyboard.push([button('🛒 Order this service', { kind: 'buy', serviceId: service.id })]);
   } else {
-    lines.push(html` This service is ordered in the shop.`);
+    lines.push(BLANK, html`This service is ordered in the shop.`);
     keyboard.push([link('Order in the shop', shopUrl(shopOrigin, service.shopPath) ?? `${shopOrigin}/en/services`)]);
   }
   keyboard.push([button('Back to the group', { kind: 'category', categoryId: service.category.id, page: 0 }), HOME]);
@@ -337,13 +371,12 @@ export function fieldScreen(draft: OrderDraft, problem?: string): Screen {
   const field = draft.service.fields[index];
   if (field === undefined) throw new Error('The draft points past its fields.');
   const lines: SafeHtml[] = [];
-  if (problem !== undefined) lines.push(html`⚠️ ${problem} `);
+  if (problem !== undefined) lines.push(html`⚠️ ${problem}`, BLANK);
   lines.push(html`<b>${draft.service.name}</b>`);
   lines.push(
-    html`Step ${index + 1} of ${draft.service.fields.length}:
-      <b>${field.label}</b>${field.required ? '' : ' (optional)'}`,
+    html`Step ${index + 1} of ${draft.service.fields.length}: <b>${field.label}</b>${field.required ? '' : ' (optional)'}`,
   );
-  lines.push(html`${fieldHint(field, true)}`);
+  lines.push(html`${fieldHint(field, draft.service.bulkImeis)}`);
 
   const keyboard: InlineButton[][] = [];
   if (field.fieldType === 'select') {
@@ -374,11 +407,10 @@ export function fieldScreen(draft: OrderDraft, problem?: string): Screen {
 export function quantityScreen(draft: OrderDraft, problem?: string): Screen {
   const { service } = draft;
   const lines: SafeHtml[] = [];
-  if (problem !== undefined) lines.push(html`⚠️ ${problem} `);
+  if (problem !== undefined) lines.push(html`⚠️ ${problem}`, BLANK);
   lines.push(html`<b>${service.name}</b>`);
   lines.push(
-    html`<b>Quantity</b>: send a number from ${service.minQty} to
-      ${service.maxQty}${service.qtyOptions.length > 0 ? ', or choose one below' : ''}.`,
+    html`<b>Quantity</b>: send a number from ${service.minQty} to ${service.maxQty}${service.qtyOptions.length > 0 ? ', or choose one below' : ''}.`,
   );
   const keyboard: InlineButton[][] = [];
   const options = service.qtyOptions.slice(0, 12);
@@ -420,7 +452,7 @@ export function confirmScreen(draft: OrderDraft, walletUrl: string, shopOrigin: 
   const { service, quote } = draft;
   if (quote === undefined) throw new Error('A summary needs a quote.');
   const lines: SafeHtml[] = [];
-  if (draft.note !== undefined) lines.push(html`⚠️ ${draft.note} `);
+  if (draft.note !== undefined) lines.push(html`⚠️ ${draft.note}`, BLANK);
   lines.push(html`<b>Check your order</b>`);
   lines.push(html`Service: <b>${service.name}</b>`);
   for (const field of service.fields) {
@@ -428,8 +460,8 @@ export function confirmScreen(draft: OrderDraft, walletUrl: string, shopOrigin: 
     if (value === undefined) continue;
     if (draft.imeis !== undefined && field.isMainInput) {
       lines.push(
-        html`${field.label}: ${draft.imeis.length} IMEIs, one order each
-          <code>${truncate(draft.imeis.join('\n'), 800)}</code>`,
+        html`${field.label}: ${draft.imeis.length} IMEIs, one order each`,
+        html`<code>${truncate(draft.imeis.join('\n'), 800)}</code>`,
       );
     } else {
       lines.push(html`${field.label}: <code>${truncate(value, 300)}</code>`);
@@ -471,11 +503,17 @@ export function confirmScreen(draft: OrderDraft, walletUrl: string, shopOrigin: 
 /** Shown after an order was placed. */
 export function placedScreen(orders: readonly OrderRow[]): Screen {
   const first = orders[0];
-  if (first === undefined) throw new Error('No order was placed.');
+  const last = orders.at(-1);
+  if (first === undefined || last === undefined) throw new Error('No order was placed.');
   if (orders.length === 1) {
     return screen(
-      html`✅ <b>Order #${first.id} placed.</b> ${first.service.name} Charged:
-        ${formatMoney(first.totalPrice, first.currency)} You will get a message here when it is done.`,
+      text(
+        html`✅ <b>Order #${first.id} placed.</b>`,
+        html`${first.service.name}`,
+        html`Charged: ${formatMoney(first.totalPrice, first.currency)}`,
+        BLANK,
+        html`You will get a message here when it is done.`,
+      ),
       [
         [button('Open order', { kind: 'order', orderId: first.id })],
         [button('🛒 New order', { kind: 'categories', page: 0 }), HOME],
@@ -483,8 +521,13 @@ export function placedScreen(orders: readonly OrderRow[]): Screen {
     );
   }
   return screen(
-    html`✅ <b>${orders.length} orders placed.</b> ${first.service.name} Order numbers: #${orders[0]!.id} to
-      #${orders[orders.length - 1]!.id} You will get a message here as each one is done.`,
+    text(
+      html`✅ <b>${orders.length} orders placed.</b>`,
+      html`${first.service.name}`,
+      html`Order numbers: #${first.id} to #${last.id}`,
+      BLANK,
+      html`You will get a message here as each one is done.`,
+    ),
     [[button('📦 My orders', { kind: 'orders', page: 0 }), HOME]],
   );
 }
@@ -492,10 +535,13 @@ export function placedScreen(orders: readonly OrderRow[]): Screen {
 /** Shown when the balance does not cover an order. */
 export function insufficientScreen(available: string, total: string, currency: string, walletUrl: string): Screen {
   return screen(
-    html`Your balance does not cover this order. Needed: <b>${formatMoney(total, currency)}</b> Available:
-      <b>${formatMoney(available, currency)}</b>
-
-      Nothing was charged. Add funds in the shop, then order again.`,
+    text(
+      html`Your balance does not cover this order.`,
+      html`Needed: <b>${formatMoney(total, currency)}</b>`,
+      html`Available: <b>${formatMoney(available, currency)}</b>`,
+      BLANK,
+      html`Nothing was charged. Add funds in the shop, then order again.`,
+    ),
     [[link('Add funds in the shop', walletUrl)], [HOME]],
   );
 }
@@ -503,8 +549,11 @@ export function insufficientScreen(available: string, total: string, currency: s
 /** Shown when nobody knows whether the order was placed (no answer from the backend). */
 export function uncertainScreen(draft: OrderDraft): Screen {
   return screen(
-    html`⚠️ <b>I could not confirm that your order was placed.</b> Press <b>Try again</b>: it is safe, the same order is
-      never placed or charged twice. You can also check My orders first.`,
+    text(
+      html`⚠️ <b>I could not confirm that your order was placed.</b>`,
+      BLANK,
+      html`Press <b>Try again</b>: it is safe, the same order is never placed or charged twice. You can also check My orders first.`,
+    ),
     [
       [button('Try again', { kind: 'confirm', draft: draft.id })],
       [button('📦 My orders', { kind: 'orders', page: 0 })],
@@ -515,7 +564,7 @@ export function uncertainScreen(draft: OrderDraft): Screen {
 
 /** Asks before disconnecting. */
 export function unlinkAskScreen(): Screen {
-  return screen(html`Disconnect this chat from your account? You will stop getting notices here.`, [
+  return screen(text(html`Disconnect this chat from your account?`, html`You will stop getting notices here.`), [
     [button('Yes, disconnect', { kind: 'unlinkDo' }), button('No', { kind: 'menu' })],
   ]);
 }

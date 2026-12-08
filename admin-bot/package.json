@@ -1,0 +1,14 @@
+{
+  "name": "@gsm-bots/admin-bot",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "start": "bun src/main.ts",
+    "dev": "bun --watch src/main.ts"
+  },
+  "dependencies": {
+    "@gsm-bots/shared": "workspace:*",
+    "zod": "^4.6.7"
+  }
+}

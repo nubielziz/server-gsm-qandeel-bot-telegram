@@ -236,7 +236,9 @@ describe('ordering', () => {
     world.linked.add(USER);
     world.retail = true;
     await world.pressData('buy:7');
-    // Several IMEIs at once are for the ranks that order from a price list.
+    // Several IMEIs at once are for the ranks that order from a price list: the hint does not offer them here.
+    expect(world.last()).not.toContain('several devices');
+    expect(world.last()).toContain('Dial *#06#');
     await world.say(`${IMEI}\n${IMEI_2}`);
     expect(world.last()).toContain('Step 1 of 2');
     await world.say(IMEI);
@@ -349,7 +351,7 @@ describe('reading', () => {
     await world.say('#501');
     expect(world.last()).toContain('Order #501');
     await world.say('999999');
-    expect(world.last()).toContain('No orders here yet');
+    expect(world.last()).toContain('No orders found.');
   });
 });
 
@@ -513,5 +515,53 @@ describe('notices', () => {
     expect(url('https://evil.example')).toBeUndefined();
     expect(url('/a b')).toBeUndefined();
     expect(url(null)).toBeUndefined();
+  });
+});
+
+describe('what a person sees', () => {
+  test('every message keeps its lines: no source indentation, no run of spaces, no line that starts or ends with a space', async () => {
+    const world = new World();
+    await world.say('/start');
+    await world.say(`/start ${LINK_TOKEN}`);
+    for (const command of ['/menu', '/help', '/balance', '/orders', '/order', '/find iphone', '/unlink'])
+      await world.say(command);
+    await world.press('No');
+    await world.pressData('s:7');
+    await world.pressData('buy:7');
+    await world.say('123');
+    await world.say(IMEI);
+    await world.press('Skip');
+    await world.press('Confirm order');
+    await world.say('#501');
+    const texts = world.texts();
+    expect(texts.length).toBeGreaterThan(14);
+    for (const text of texts) {
+      expect(text).not.toMatch(/ {2}|^ | $|\n | \n|\n{3}/);
+    }
+    // The lines themselves: the menu, the summary and the placed order are several lines, in this order.
+    const menu = texts.find((text) => text.includes('What would you like to do?'))!;
+    expect(menu.split('\n')).toEqual([
+      '<b>Sam &lt;Store&gt;</b>',
+      'Balance: <b>25.00 USD</b>',
+      '',
+      'What would you like to do?',
+    ]);
+    const summary = texts.find((text) => text.includes('Check your order'))!;
+    expect(summary.split('\n').slice(0, 3)).toEqual([
+      '<b>Check your order</b>',
+      'Service: <b>iPhone &lt;Unlock&gt; &amp; Check</b>',
+      `IMEI: <code>${IMEI}</code>`,
+    ]);
+    expect(summary).toContain('\n\nTotal: <b>10.00 USD</b>\nYour balance: 25.00 USD\n\n');
+    const placed = texts.find((text) => text.includes('Order #501 placed'))!;
+    expect(placed.split('\n')).toEqual([
+      '✅ <b>Order #501 placed.</b>',
+      'iPhone &lt;Unlock&gt; &amp; Check',
+      'Charged: 10.00 USD',
+      '',
+      'You will get a message here when it is done.',
+    ]);
+    const order = texts.at(-1)!;
+    expect(order).toContain('\n\n<b>Result</b>\n<pre>UNLOCK &lt;CODE&gt; 12345678</pre>');
   });
 });

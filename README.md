@@ -2,11 +2,11 @@
 
 One folder per bot, and one folder of code they share.
 
-| Folder       | What it is                                                                                                                              | State                                                                                              |
-| ------------ | --------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
-| `user-bot/`  | The bot for the shop's accounts: connect an account, read the balance, find and order services, follow orders, get results and notices. | Built. Needs the backend's bot routes (see `user-bot/README.md`, "What the backend must provide"). |
-| `admin-bot/` | The bot for staff.                                                                                                                      | Not built. The folder holds a note only.                                                           |
-| `shared/`    | The Telegram client, the two ways to receive updates, the logger, the limits and the reading of secrets. No bot-specific code.          | Built.                                                                                             |
+| Folder       | What it is                                                                                                                                                                                                   | State                                                                                                      |
+| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------- |
+| `user-bot/`  | The bot for the shop's accounts: connect an account, read the balance, find and order services, follow orders, get results and notices.                                                                      | Built. Needs the backend's bot routes (see `user-bot/README.md`, "What the backend must provide").         |
+| `admin-bot/` | The staff notice bot: sends a notice to the configured staff chats for every new order, every completed order, every order that needs attention and every change of amounts. It takes no action in the shop. | Built. Needs the backend's two notice routes (see `admin-bot/README.md`, "What the backend must provide"). |
+| `shared/`    | The Telegram client, the two ways to receive updates, the logger, the limits, the reading of secrets and the signing of requests to the backend. No bot-specific code.                                       | Built.                                                                                                     |
 
 Each bot has its own Telegram token and its own key to the backend. A bot is a separate program and a separate container;
 they share source code, never credentials.
@@ -31,3 +31,8 @@ bun run test
   (`shared/src/telegram/html.ts`), which escapes it.
 - Secrets come from the environment or from files (`NAME_FILE`), are never logged, and never appear in an error.
 - A bot keeps no database. Who a person is and what they may do is asked of the backend on every action.
+
+## Production
+
+`deploy/compose.prod.yaml` runs both bots beside the backend; `deploy/README.md` has the steps. `.github/workflows/ci.yml`
+runs `bun run check` and builds both images on every push and pull request.

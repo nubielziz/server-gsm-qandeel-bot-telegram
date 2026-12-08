@@ -1,0 +1,44 @@
+# How the admin bot runs beside the backend. In polling mode it needs no published port: it only makes outgoing calls
+# (to Telegram and to the API on the private network). Add this service to the stack of the backend, or run it alone on
+# the same Docker network as the API.
+services:
+  admin-bot:
+    image: gsm-admin-bot:${ADMIN_BOT_TAG:-latest}
+    build:
+      context: ..
+      dockerfile: admin-bot/Dockerfile
+    restart: unless-stopped
+    environment:
+      UPDATES_MODE: polling
+      BACKEND_ORIGIN: http://api:3000
+      BACKEND_ALLOW_HTTP: 'true'
+      NOTIFY_CHAT_IDS: ${ADMIN_BOT_CHAT_IDS:?set the chat ids that receive the staff notices}
+      CONSOLE_ORIGIN: ${CONSOLE_ORIGIN:-}
+      TELEGRAM_BOT_TOKEN_FILE: /run/secrets/admin_bot_token
+      BOT_SERVICE_KEY_FILE: /run/secrets/admin_bot_service_key
+    secrets:
+      - admin_bot_token
+      - admin_bot_service_key
+    # Hardening: nothing is written to disk, no privilege can be gained, no capability is kept.
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    networks:
+      - internal # reaches the API
+      - egress # reaches api.telegram.org
+
+secrets:
+  admin_bot_token:
+    file: ./secrets/admin_bot_token
+  admin_bot_service_key:
+    file: ./secrets/admin_bot_service_key
+
+networks:
+  internal:
+    external: true
+  egress:
+    external: true

@@ -1,0 +1,11 @@
+# What is NOT sent to the build of the admin bot's image. Docker reads this file in place of ../.dockerignore when it
+# builds with -f admin-bot/Dockerfile (the file beside a Dockerfile, named after it, wins).
+**/node_modules
+**/.env
+**/.env.*
+!**/.env.example
+**/secrets
+**/test
+**/*.md
+.git
+user-bot

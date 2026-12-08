@@ -13,6 +13,14 @@
         "typescript-eslint": "^8.72.1",
       },
     },
+    "admin-bot": {
+      "name": "@gsm-bots/admin-bot",
+      "version": "0.1.0",
+      "dependencies": {
+        "@gsm-bots/shared": "workspace:*",
+        "zod": "^4.6.7",
+      },
+    },
     "shared": {
       "name": "@gsm-bots/shared",
       "version": "0.1.0",
@@ -49,6 +57,8 @@
     "@eslint/object-schema": ["@eslint/object-schema@3.0.5", "", {}, "sha512-vqTaUEgxzm+YDSdElad6PiRoX4t8VGDjCtt05zn4nU810UIx/uNEV7/lZJ6KwFThKZOzOxzXy48da+No7HZaMw=="],
 
     "@eslint/plugin-kit": ["@eslint/plugin-kit@0.7.3", "", { "dependencies": { "@eslint/core": "^1.2.1", "levn": "^0.4.1" } }, "sha512-IkO+/KEUvwbVpiURZg+P7zF74z5Jxe0UgJxVni+RtoHQ6IZieXaO02kmadomap/q+l6bc/jdPGGqTjhuZnuz1Q=="],
+
+    "@gsm-bots/admin-bot": ["@gsm-bots/admin-bot@workspace:admin-bot"],
 
     "@gsm-bots/shared": ["@gsm-bots/shared@workspace:shared"],
 

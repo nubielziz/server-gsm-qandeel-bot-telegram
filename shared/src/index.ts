@@ -3,6 +3,7 @@
 export * from './log';
 export * from './limits';
 export * from './secrets';
+export * from './signing';
 export * from './telegram/api';
 export * from './telegram/html';
 export * from './telegram/receiver';
