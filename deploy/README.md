@@ -42,7 +42,7 @@ docker compose -f deploy/compose.prod.yaml ps          # both "healthy"
 docker compose -f deploy/compose.prod.yaml logs -f --tail 50 user-bot admin-bot
 ```
 
-- User bot: open the shop, **Account → Settings → Connect Telegram**, follow the link, then `/menu` in the chat.
+- User bot: open the shop, **Account → Telegram**, press **Connect Telegram**, press Start in Telegram, then `/menu` in the chat.
 - Admin bot: `/status` in a configured chat says whether the backend answered at the last read.
 - A `401` from the backend in a bot's log means the key of the bot and of the backend differ, or the clocks are more than a
   minute apart.

@@ -10,7 +10,7 @@ describe('who the bot serves', () => {
     const world = new World();
     await world.say('/start');
     expect(world.last()).toContain('Connect your account');
-    expect(world.buttons()[0]).toMatchObject({ url: 'https://shop.example/en/account/settings' });
+    expect(world.buttons()[0]).toMatchObject({ url: 'https://shop.example/en/account/telegram' });
     await world.say('/balance');
     expect(world.last()).toContain('Connect your account');
     await world.pressData('o:501');

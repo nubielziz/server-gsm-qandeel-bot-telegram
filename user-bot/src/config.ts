@@ -132,7 +132,7 @@ export function loadConfig(env: Env): Config {
   if (!/^[a-z0-9-]{1,32}$/.test(keyId)) throw new ConfigError('BOT_SERVICE_KEY_ID must be 1 to 32 of a-z, 0-9 and -.');
 
   // The card that connects Telegram is a part of the profile page; the part's name after `#` takes the person to it.
-  const connectPath = text(env, 'SHOP_CONNECT_PATH', '/en/account/settings#telegram');
+  const connectPath = text(env, 'SHOP_CONNECT_PATH', '/en/account/telegram');
   if (!/^\/(?!\/)[A-Za-z0-9/_-]{0,100}(#[A-Za-z0-9_-]{1,40})?$/.test(connectPath)) {
     throw new ConfigError('SHOP_CONNECT_PATH must be a simple path, with an optional #part.');
   }

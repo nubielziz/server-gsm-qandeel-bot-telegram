@@ -124,7 +124,7 @@ export class World {
       logSalt: 'salt',
       now: () => this.now,
       config: {
-        shop: { origin: 'https://shop.example', connectPath: '/en/account/settings' },
+        shop: { origin: 'https://shop.example', connectPath: '/en/account/telegram' },
         limits: {
           userBurst: limits.userBurst ?? 100,
           userPerSecond: 1,

@@ -162,7 +162,7 @@ describe('config', () => {
     const config = loadConfig(env);
     expect(config.telegram.mode).toBe('polling');
     expect(config.http.host).toBe('127.0.0.1');
-    expect(config.shop.connectPath).toBe('/en/account/settings#telegram');
+    expect(config.shop.connectPath).toBe('/en/account/telegram');
     expect(() => loadConfig({ ...env, SHOP_CONNECT_PATH: '/x#a b' })).toThrow(ConfigError);
     expect(() => loadConfig({ ...env, SHOP_CONNECT_PATH: '//evil' })).toThrow(ConfigError);
   });

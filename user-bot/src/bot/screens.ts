@@ -85,13 +85,13 @@ export function connectScreen(connectUrl: string): Screen {
       html`<b>Connect your account</b>`,
       BLANK,
       html`This bot works with your shop account. To connect it:`,
-      html`1. Sign in to the shop and open <b>Account → Settings</b>.`,
-      html`2. Press <b>Connect Telegram</b>.`,
+      html`1. Press <b>Connect Telegram</b> below and sign in to the shop.`,
+      html`2. On the page that opens, press <b>Connect Telegram</b>.`,
       html`3. Telegram opens this chat again and the bot is connected.`,
       BLANK,
       html`The link works once and for ten minutes. Never send it to anyone, and never type your password here: the bot will not ask for it.`,
     ),
-    [[link('Open the shop', connectUrl)]],
+    [[link('Connect Telegram', connectUrl)]],
   );
 }
 
@@ -112,7 +112,7 @@ export function connectedScreen(accountName: string): Screen {
 export function linkRefusedScreen(connectUrl: string): Screen {
   return screen(
     html`This connect link is no longer valid. Links work once and for ten minutes. Make a new one in the shop.`,
-    [[link('Open the shop', connectUrl)]],
+    [[link('Connect Telegram', connectUrl)]],
   );
 }
 

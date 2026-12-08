@@ -72,7 +72,7 @@ When the shop has switched the store balance off, a retail account gets its bala
 - **The container** runs as an unprivileged user and needs no writable disk (`compose.example.yaml`).
 
 What the bot cannot protect against: someone who controls the person's Telegram account controls the chat. For that case
-the person disconnects the chat from the shop (Account → Settings), and staff can do the same from the console.
+the person disconnects the chat from the shop (Account → Telegram), and staff can do the same from the console.
 
 ## Run it
 
@@ -107,8 +107,8 @@ Every request carries `X-Bot-Signature`.
 | `GET /bot/v1/notices`                                  | Notices waiting to be sent.                                                                             |
 | `POST /bot/v1/notices/ack`                             | How far each stream of the feed has been dealt with.                                                    |
 
-The shop also needs a **Connect Telegram** card in Account → Settings that asks the API for a one-time link
-(`https://t.me/<bot>?start=<code>`).
+The shop also needs the page `SHOP_CONNECT_PATH` names (default `/en/account/telegram`, Account → Telegram): a **Connect
+Telegram** button that asks the API for a one-time link (`https://t.me/<bot>?start=<code>`) and opens it.
 
 ## Layout
 
