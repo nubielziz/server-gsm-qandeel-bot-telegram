@@ -16,11 +16,13 @@ import {
   TelegramError,
   type TelegramMessage,
   type TelegramUpdate,
+  type TelegramVoice,
   userTag,
 } from '@gsm-bots/shared';
 import { BackendError, type BackendClient, type OrderInput } from '../backend/client';
 import type { Quote, ServiceDetail } from '../backend/schemas';
-import type { Config } from '../config';
+import type { Config, VoiceConfig } from '../config';
+import { TranscribeError, type Transcriber } from '../voice/transcriber';
 import { type Action, decode } from './callbacks';
 import { MAX_ANSWER_LENGTH, checkAnswer, matchingOptions } from './fields';
 import { formatMoney } from './money';
@@ -46,12 +48,20 @@ import {
   ordersScreen,
   placedScreen,
   quantityScreen,
+  searchScreen,
   serviceScreen,
   servicesScreen,
   uncertainScreen,
   unlinkAskScreen,
+  voiceTooLong,
 } from './screens';
 import { DraftStore, type OrderDraft, randomHex } from './state';
+
+/** The search by voice note: the speech service and the limits of its use. */
+export interface VoiceDeps {
+  readonly transcriber: Transcriber;
+  readonly settings: Pick<VoiceConfig, 'maxSeconds' | 'perMinute' | 'perDay' | 'perHourAll' | 'onlyUserIds'>;
+}
 
 /** What the bot is built from. */
 export interface UserBotDeps {
@@ -63,6 +73,8 @@ export interface UserBotDeps {
   readonly username: string;
   /** A secret of the installation that the user tags of the log are made with. */
   readonly logSalt: string;
+  /** Absent when the search by voice note is switched off: a voice note is then answered like any other non-text message. */
+  readonly voice?: VoiceDeps;
   readonly now?: () => number;
 }
 
@@ -80,6 +92,17 @@ const LINK_TOKEN = /^[A-Za-z0-9_-]{32,64}$/;
 /** A message that is only digits (an IMEI, an order number), with an optional `#`. */
 const LOOKUP = /^#?(\d{1,17})$/;
 const SEARCH_LIMIT = 10;
+/** The most characters of typed search words sent to the backend (its own limit). */
+const MAX_SEARCH_WORDS = 300;
+/**
+ * The most bytes of a voice note that are downloaded. Telegram records voice as Opus at a few kilobytes a second, so a
+ * minute is far under this; a larger file is not a voice note of the allowed length, whatever its `duration` says.
+ */
+const MAX_VOICE_BYTES = 1_000_000;
+/** The most voice notes worked on at the same moment, by all people together. */
+const MAX_VOICE_AT_ONCE = 8;
+/** The most people remembered as having been told where a voice note is sent. */
+const MAX_VOICE_NOTICED = 50_000;
 
 /** The bot of the shop's accounts. */
 export class UserBot {
@@ -90,6 +113,14 @@ export class UserBot {
   private readonly linkLimit: RateLimiter;
   /** One "too fast" note per person every half minute, so the note itself cannot be used to make the bot spam. */
   private readonly noteLimit: RateLimiter;
+  /** Voice notes: per person a minute and a day, and of everybody together an hour (the ceiling of the speech bill). */
+  private readonly voiceMinute: RateLimiter | undefined;
+  private readonly voiceDay: RateLimiter | undefined;
+  private readonly voiceAll: RateLimiter | undefined;
+  private voiceActive = 0;
+  /** Who was told, since this process started, where a voice note is sent. */
+  private readonly voiceNoticed = new Set<number>();
+  private readonly now: () => number;
   private readonly logger: Logger;
   private readonly connectUrl: string;
   private readonly walletUrl: string;
@@ -108,6 +139,13 @@ export class UserBot {
       now,
     );
     this.noteLimit = new RateLimiter({ capacity: 1, refillPerSecond: 1 / 30 }, now);
+    this.now = now;
+    const voice = deps.voice?.settings;
+    this.voiceMinute =
+      voice && new RateLimiter({ capacity: voice.perMinute, refillPerSecond: voice.perMinute / 60 }, now);
+    this.voiceDay = voice && new RateLimiter({ capacity: voice.perDay, refillPerSecond: voice.perDay / 86_400 }, now);
+    this.voiceAll =
+      voice && new RateLimiter({ capacity: voice.perHourAll, refillPerSecond: voice.perHourAll / 3600 }, now);
     this.logger = deps.logger.child('bot');
     this.connectUrl = `${deps.config.shop.origin}${deps.config.shop.connectPath}`;
     this.walletUrl = `${deps.config.shop.origin}/en/account/wallet`;
@@ -270,6 +308,7 @@ export class UserBot {
   // Messages
 
   private async onMessage(turn: Turn, message: TelegramMessage): Promise<void> {
+    if (message.voice !== undefined) return this.onVoice(turn, message.voice);
     const text = message.text?.trim();
     if (text === undefined || text === '') return this.show(turn, noteScreen(TEXT.textOnly));
 
@@ -313,7 +352,7 @@ export class UserBot {
         this.drafts.clear(turn.userId);
         return this.findServices(turn, rest);
       case 'help':
-        return this.show(turn, helpScreen(this.deps.config.shop.origin));
+        return this.show(turn, helpScreen(this.deps.config.shop.origin, this.voiceOpenTo(turn.userId)));
       case 'cancel':
         return this.abandon(turn);
       case 'unlink':
@@ -384,7 +423,7 @@ export class UserBot {
       case 'balance':
         return this.show(turn, balanceScreen(await backend.account(turn.userId), this.walletUrl));
       case 'help':
-        return this.show(turn, helpScreen(this.deps.config.shop.origin));
+        return this.show(turn, helpScreen(this.deps.config.shop.origin, this.voiceOpenTo(turn.userId)));
       case 'orders':
         return this.showOrders(turn, action.page);
       case 'order':
@@ -476,11 +515,92 @@ export class UserBot {
   }
 
   private async findServices(turn: Turn, words: string): Promise<void> {
-    const q = words.slice(0, 100);
-    if (q.length < 2)
-      return this.show(turn, noteScreen('Send /find and a word of the service name, for example: /find iphone'));
-    const found = await this.deps.backend.services(turn.userId, { q, start: 0, end: SEARCH_LIMIT });
-    await this.show(turn, servicesScreen(`Services matching “${q}”`, found.rows, found.total, 0, undefined));
+    const q = words.replace(/\s+/g, ' ').trim().slice(0, MAX_SEARCH_WORDS).trim();
+    if (q.length < 2) return this.show(turn, noteScreen(TEXT.findHint));
+    const rows = await this.deps.backend.searchServices(turn.userId, { q, spoken: false });
+    await this.show(turn, searchScreen({ words: q, spoken: false }, rows));
+  }
+
+  // ---------------------------------------------------------------------------------------------------------------------
+  // Voice search
+
+  /** Whether this person may search by voice: the feature is on, and a trial list, when there is one, names them. */
+  private voiceOpenTo(userId: number): boolean {
+    const only = this.deps.voice?.settings.onlyUserIds;
+    return this.deps.voice !== undefined && (only === undefined || only.has(userId));
+  }
+
+  /**
+   * A voice note: the speech service turns it into text and the text is searched like `/find`.
+   *
+   * Why the order of the checks: nothing is downloaded and nothing is paid for until the note is short enough (by Telegram's
+   * word), the chat is connected to an account that may be used, and the limits allow it. The download then counts the bytes
+   * itself. What was heard is text from outside: it is shown escaped, sent to the backend as a search query and nothing else,
+   * never written to the log, and never read as a command, an answer of an order form or a confirmation.
+   */
+  private async onVoice(turn: Turn, note: TelegramVoice): Promise<void> {
+    const voice = this.deps.voice;
+    if (voice === undefined || !this.voiceOpenTo(turn.userId)) return this.show(turn, noteScreen(TEXT.textOnly));
+    // A spoken word never fills in an order: a wrong IMEI heard is an order for the wrong phone.
+    if (this.drafts.get(turn.userId)) return this.show(turn, noteScreen(TEXT.voiceInOrder, false));
+    if (note.duration > voice.settings.maxSeconds || (note.file_size ?? 0) > MAX_VOICE_BYTES) {
+      return this.show(turn, noteScreen(voiceTooLong(voice.settings.maxSeconds)));
+    }
+    // Only a connected account that may be used spends the shop's money on a transcription (`NOT_LINKED` shows the connect screen).
+    await this.deps.backend.account(turn.userId);
+
+    const key = String(turn.userId);
+    if (!this.voiceMinute!.take(key).allowed) return this.show(turn, noteScreen(TEXT.voiceTooMany));
+    if (!this.voiceDay!.take(key).allowed) {
+      this.voiceMinute!.giveBack(key);
+      return this.show(turn, noteScreen(TEXT.voiceTooMany));
+    }
+    if (this.voiceActive >= MAX_VOICE_AT_ONCE || !this.voiceAll!.take('all').allowed) {
+      this.voiceMinute!.giveBack(key);
+      this.voiceDay!.giveBack(key);
+      this.logger.warn('Voice search is at its ceiling; a voice note was turned away.', { user: turn.tag });
+      return this.show(turn, noteScreen(TEXT.voiceBusy));
+    }
+
+    const startedAt = this.now();
+    let heard: string;
+    this.voiceActive += 1;
+    try {
+      void this.deps.api.sendChatAction(turn.chatId);
+      const audio = await this.deps.api.downloadFile(note.file_id, MAX_VOICE_BYTES);
+      heard = await voice.transcriber.transcribe(audio);
+    } catch (error) {
+      if (error instanceof TelegramError) {
+        if (error.code === 413) return this.show(turn, noteScreen(voiceTooLong(voice.settings.maxSeconds)));
+        this.logger.warn('A voice note could not be downloaded.', { user: turn.tag, code: error.code });
+        return this.show(turn, noteScreen(TEXT.voiceFailed));
+      }
+      if (error instanceof TranscribeError) {
+        // The transcriber has logged the reason; the person's own limit is not spent on a failure of the service.
+        this.voiceMinute!.giveBack(key);
+        this.voiceDay!.giveBack(key);
+        return this.show(turn, noteScreen(error.failure === 'limited' ? TEXT.voiceBusy : TEXT.voiceFailed));
+      }
+      throw error;
+    } finally {
+      this.voiceActive -= 1;
+    }
+    if (!/[\p{L}\p{N}]/u.test(heard)) return this.show(turn, noteScreen(TEXT.voiceNothing));
+
+    const rows = await this.deps.backend.searchServices(turn.userId, { q: heard, spoken: true });
+    // The numbers of a search, never its words.
+    this.logger.info('A voice note was searched.', {
+      user: turn.tag,
+      seconds: note.duration,
+      ms: this.now() - startedAt,
+      results: rows.length,
+    });
+    const notice = !this.voiceNoticed.has(turn.userId);
+    if (notice) {
+      if (this.voiceNoticed.size >= MAX_VOICE_NOTICED) this.voiceNoticed.clear();
+      this.voiceNoticed.add(turn.userId);
+    }
+    await this.show(turn, searchScreen({ words: heard, spoken: true, notice }, rows));
   }
 
   // ---------------------------------------------------------------------------------------------------------------------

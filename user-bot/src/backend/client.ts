@@ -170,6 +170,27 @@ export class BackendClient {
     );
   }
 
+  /**
+   * Searches the services by typed words or by the transcript of a voice note, best match first, at this account's prices.
+   *
+   * @param search `q`: the words (at most 300 characters); `spoken`: true for a transcript, which the backend first reduces to
+   *   the words worth searching for
+   * @returns at most ten services; none when nothing matched
+   */
+  async searchServices(
+    telegramUserId: number,
+    search: { readonly q: string; readonly spoken: boolean },
+  ): Promise<readonly ServiceRow[]> {
+    return read(
+      z.array(serviceRowSchema).max(50),
+      await this.json({
+        method: 'GET',
+        path: `${user(telegramUserId)}/services/search`,
+        query: { q: search.q, ...(search.spoken ? { spoken: 'true' } : {}) },
+      }),
+    );
+  }
+
   /** Reads one service with its order form. */
   async service(telegramUserId: number, serviceId: number): Promise<ServiceDetail> {
     return read(

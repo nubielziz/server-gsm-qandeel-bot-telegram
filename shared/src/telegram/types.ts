@@ -22,7 +22,21 @@ export const chatSchema = z.object({
 });
 export type TelegramChat = z.infer<typeof chatSchema>;
 
-/** A message: only its text is read (a photo or a document is noticed, never downloaded here). */
+/**
+ * A voice note: what Telegram says about it before anything is downloaded. `duration` and `file_size` are the sender's client's
+ * figures, so they decide whether a download is tried, never how many bytes are accepted (`TelegramApi.downloadFile` counts those).
+ */
+export const voiceSchema = z.object({
+  file_id: z.string().min(1).max(512),
+  /** Seconds. */
+  duration: z.number().int().min(0),
+  mime_type: z.string().max(128).optional(),
+  /** Bytes. */
+  file_size: z.number().int().min(0).optional(),
+});
+export type TelegramVoice = z.infer<typeof voiceSchema>;
+
+/** A message: its text, and a voice note when it is one (a photo or a document is noticed, never downloaded here). */
 export const messageSchema = z.object({
   message_id: z.number().int(),
   from: userSchema.optional(),
@@ -30,6 +44,7 @@ export const messageSchema = z.object({
   date: z.number().int(),
   // Telegram allows 4096 characters; anything longer is not a message of a person.
   text: z.string().max(4096).optional(),
+  voice: voiceSchema.optional(),
 });
 export type TelegramMessage = z.infer<typeof messageSchema>;
 

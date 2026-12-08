@@ -45,6 +45,28 @@ export interface Config {
   readonly protectResults: boolean;
   /** Seconds between two reads of the notice feed. */
   readonly noticePollSeconds: number;
+  /** The search by voice note; absent when it is switched off (`VOICE_SEARCH`). */
+  readonly voice?: VoiceConfig;
+}
+
+/** What the search by voice note needs. */
+export interface VoiceConfig {
+  /** The OpenRouter API key. Secret. */
+  readonly apiKey: string;
+  /** The speech model, as OpenRouter names it. */
+  readonly model: string;
+  /** The longest voice note accepted, in seconds. */
+  readonly maxSeconds: number;
+  /** The timeout of one transcription, in milliseconds. */
+  readonly timeoutMs: number;
+  /** `deny`: only providers that do not keep or train on the audio. */
+  readonly dataCollection: 'deny' | 'allow';
+  /** Voice notes one person may send a minute and a day, and all people together an hour (the bill's ceiling). */
+  readonly perMinute: number;
+  readonly perDay: number;
+  readonly perHourAll: number;
+  /** When set, only these Telegram users may search by voice (a trial); everybody else is told to type. */
+  readonly onlyUserIds?: ReadonlySet<number>;
 }
 
 function text(env: Env, name: string, fallback?: string): string {
@@ -97,6 +119,55 @@ function origin(env: Env, name: string, allowHttp: boolean): string {
 const LOG_LEVELS: readonly LogLevel[] = ['debug', 'info', 'warn', 'error'];
 
 /**
+ * Reads the settings of the search by voice note.
+ *
+ * @returns the settings, or `undefined` when `VOICE_SEARCH` is not `true` (the key is then not read at all)
+ * @throws {ConfigError} when it is switched on without a usable key, or a value is wrong
+ */
+function voice(env: Env): VoiceConfig | undefined {
+  if (!flag(env, 'VOICE_SEARCH', false)) return undefined;
+  const apiKey = requireSecret(env, 'OPENROUTER_API_KEY');
+  if (!/^[\x21-\x7e]{20,512}$/.test(apiKey)) {
+    throw new ConfigError('OPENROUTER_API_KEY must be 20 to 512 printable characters without spaces.');
+  }
+  for (const other of ['TELEGRAM_BOT_TOKEN', 'BOT_SERVICE_KEY', 'WEBHOOK_SECRET']) {
+    if (readSecret(env, other) === apiKey)
+      throw new ConfigError(`OPENROUTER_API_KEY must not be the value of ${other}.`);
+  }
+  const model = text(env, 'VOICE_MODEL', 'microsoft/mai-transcribe-2.5');
+  if (!/^[a-z0-9][a-z0-9._-]{0,63}\/[a-z0-9][a-z0-9._:-]{0,95}$/.test(model)) {
+    throw new ConfigError('VOICE_MODEL must be a model name such as microsoft/mai-transcribe-2.5.');
+  }
+  const dataCollection = text(env, 'VOICE_DATA_COLLECTION', 'deny');
+  if (dataCollection !== 'deny' && dataCollection !== 'allow') {
+    throw new ConfigError('VOICE_DATA_COLLECTION must be deny or allow.');
+  }
+  const rawIds = env['VOICE_ONLY_USER_IDS']?.trim() ?? '';
+  let onlyUserIds: Set<number> | undefined;
+  if (rawIds !== '') {
+    onlyUserIds = new Set();
+    for (const part of rawIds.split(',')) {
+      const id = part.trim();
+      if (!/^[1-9]\d{0,15}$/.test(id)) {
+        throw new ConfigError('VOICE_ONLY_USER_IDS must be Telegram user ids separated by commas.');
+      }
+      onlyUserIds.add(Number(id));
+    }
+  }
+  return {
+    apiKey,
+    model,
+    maxSeconds: integer(env, 'VOICE_MAX_SECONDS', 20, 3, 60),
+    timeoutMs: integer(env, 'VOICE_TIMEOUT_MS', 20_000, 2_000, 60_000),
+    dataCollection,
+    perMinute: integer(env, 'LIMIT_VOICE_PER_MINUTE', 6, 1, 60),
+    perDay: integer(env, 'LIMIT_VOICE_PER_DAY', 60, 1, 10_000),
+    perHourAll: integer(env, 'LIMIT_VOICE_PER_HOUR_ALL', 600, 1, 100_000),
+    ...(onlyUserIds ? { onlyUserIds } : {}),
+  };
+}
+
+/**
  * Reads and checks the configuration.
  *
  * @param env the environment (`process.env`)
@@ -143,6 +214,8 @@ export function loadConfig(env: Env): Config {
     throw new ConfigError('TELEGRAM_BOT_TOKEN must not be the token of the alerts bot: the user bot has its own.');
   }
 
+  const voiceConfig = voice(env);
+
   return {
     logLevel,
     telegram: { botToken, mode, ...(webhook ? { webhook } : {}) },
@@ -162,5 +235,6 @@ export function loadConfig(env: Env): Config {
     },
     protectResults: flag(env, 'PROTECT_RESULTS', false),
     noticePollSeconds: integer(env, 'NOTICE_POLL_SECONDS', 3, 1, 300),
+    ...(voiceConfig ? { voice: voiceConfig } : {}),
   };
 }

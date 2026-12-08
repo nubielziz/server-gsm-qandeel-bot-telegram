@@ -11,7 +11,8 @@ The Telegram bot for the shop's accounts. English only, like the shop.
 | `/order`                   | Browse the service groups and place an order from the balance.                                           |
 | `/orders`                  | The latest orders; press one to see its status and result.                                               |
 | `/balance`                 | Available balance, amount on hold, credit limit.                                                         |
-| `/find words`              | Search the services by name.                                                                             |
+| `/find words`              | Search the services: best match first, typing mistakes forgiven.                                         |
+| a voice note               | Search the services by voice, in English (when voice search is on; see below).                           |
 | `/cancel`                  | Leave the order form in progress.                                                                        |
 | `/help`                    | The list of commands.                                                                                    |
 | `/unlink`                  | Disconnect the chat from the account (asks first).                                                       |
@@ -30,6 +31,42 @@ Ordering is always on, for every account: there is no switch to turn on.
   for: the request comes from the signed bot for a connected account, and the limits per person apply.
 
 When the shop has switched the store balance off, a retail account gets its balance and notices here and links to the shop.
+
+## Voice search
+
+Off by default (`VOICE_SEARCH=true` turns it on). A person records a short voice note in English, "I need to unlock an
+iPhone 14 from T-Mobile", and gets the matching services as buttons, with the sentence the bot heard above them.
+
+1. **Before anything is downloaded:** the note must be at most `VOICE_MAX_SECONDS` long (20), the chat must be connected
+   to an account that may be used, no order form may be open, and the limits must allow it (per person a minute and a
+   day, and for everybody together an hour: the ceiling of the bill).
+2. **The recording** is downloaded from Telegram into memory, never to disk, and never more than 1 MB: the bytes are
+   counted as they arrive, whatever Telegram said the size was.
+3. **Speech to text** is one HTTPS call to OpenRouter (`POST /api/v1/audio/transcriptions`, model
+   `microsoft/mai-transcribe-2.5` unless `VOICE_MODEL` names another). Sent: the recording, the model, the language `en`
+   and a fixed list of trade words (`src/voice/keyterms.ts`: brands, carriers, tools). Not sent: any Telegram id, name
+   or account. With `VOICE_DATA_COLLECTION=deny` (the default) OpenRouter may only route to a provider that does not keep
+   or train on what it is sent; if the model has no such provider the call is refused (a `404` in the log), and the
+   owner chooses between `allow` and another model.
+4. **The search** is the backend's (`GET .../services/search?q=&spoken=true`): it reduces the sentence to its search
+   words with plain code and answers the services this account may buy, at its prices. `/find` uses the same route with
+   the typed words.
+
+What was heard is text from outside, and is treated as nothing more than a search query:
+
+- it is never read as a command, a button, an answer of an order form or a confirmation: saying "confirm" confirms
+  nothing, and while an order form is open a voice note is not even downloaded;
+- no language model reads it, so spoken instructions have nothing to act on;
+- it is shown escaped, cut to 300 characters, and is not written to the log (the log holds the length of the note, the
+  time it took and how many services were found) or stored anywhere;
+- a failure of the speech service is answered with "type /find instead" and does not count against the person.
+
+The first voice answer a person gets, and `/help`, say that a voice note is turned into text by an outside speech
+service. The shop's privacy page should say the same (OpenRouter and the model's provider as processors of the
+recording).
+
+Cost: the model is billed by the length of the audio; a 20 second cap and 600 notes an hour bound it. Set a spending
+limit on the OpenRouter key itself as well: it is the one limit the bot cannot get around.
 
 ## How an order is kept safe
 
@@ -67,6 +104,9 @@ When the shop has switched the store balance off, a retail account gets its bala
 - **Output is escaped.** Service names, results and reasons cannot add markup or links to a message. A link of a notice is
   used only when it is a plain path of the shop.
 - **Logs** hold no message text, no result, no token and no Telegram id (a salted hash stands in for the person).
+- **Voice notes** (when voice search is on) are size-capped, held in memory only, sent to one fixed HTTPS address, and
+  what comes back is only ever a search query ("Voice search" above). The OpenRouter key is a secret of its own, read
+  only when voice search is on, never logged, and never follows a redirect.
 - **No inbound port in polling mode** (the default): the bot only makes outgoing calls. In webhook mode the request must
   carry Telegram's secret header, compared in constant time; the body is size-limited and schema-checked.
 - **The container** runs as an unprivileged user and needs no writable disk (`compose.example.yaml`).
@@ -98,6 +138,7 @@ Every request carries `X-Bot-Signature`.
 | `GET /bot/v1/users/:telegramUserId/account`            | The account, its wallet, and whether it may order here. `404 NOT_LINKED`.                               |
 | `GET /bot/v1/users/:telegramUserId/categories`         | Service groups this account sees.                                                                       |
 | `GET /bot/v1/users/:telegramUserId/services`           | Services at this account's prices (`categoryId`, `q`, `_start`, `_end`; total in `x-total-count`).      |
+| `GET /bot/v1/users/:telegramUserId/services/search`    | At most ten services that match `q` (1 to 300 characters), best first; `spoken=true` for a transcript.  |
 | `GET /bot/v1/users/:telegramUserId/services/:id`       | One service with its order form.                                                                        |
 | `GET /bot/v1/users/:telegramUserId/orders`             | The account's orders (`q`, `_start`, `_end`).                                                           |
 | `GET /bot/v1/users/:telegramUserId/orders/:id`         | One order with its result.                                                                              |
@@ -122,5 +163,6 @@ src/bot/fields.ts      checks of typed answers (IMEI…)
 src/bot/callbacks.ts   button data, encoded and decoded
 src/bot/state.ts       the order form in progress (memory, 15 minutes)
 src/notices.ts         the notice feed
+src/voice/             speech to text through OpenRouter, and the list of trade words sent with it
 test/                  a fake Telegram and a fake backend; the fake backend checks signatures
 ```

@@ -5,6 +5,7 @@ import { BackendClient } from './backend/client';
 import { UserBot } from './bot/bot';
 import { loadConfig } from './config';
 import { NoticeFeed } from './notices';
+import { OpenRouterTranscriber } from './voice/transcriber';
 
 /** The command menu Telegram shows in the chat. */
 const COMMANDS = [
@@ -45,7 +46,25 @@ async function main(): Promise<void> {
     username: me.username,
     // Derived from the service key, so the tags of the log cannot be recomputed without it, and never the key itself.
     logSalt: new Bun.CryptoHasher('sha256').update(`log-salt:${config.backend.key}`).digest('hex'),
+    ...(config.voice
+      ? {
+          voice: {
+            transcriber: new OpenRouterTranscriber({
+              apiKey: config.voice.apiKey,
+              model: config.voice.model,
+              timeoutMs: config.voice.timeoutMs,
+              dataCollection: config.voice.dataCollection,
+              logger,
+            }),
+            settings: config.voice,
+          },
+        }
+      : {}),
   });
+  logger.info(
+    config.voice ? 'Voice search is on.' : 'Voice search is off.',
+    config.voice ? { model: config.voice.model, trial: config.voice.onlyUserIds !== undefined } : {},
+  );
   const feed = new NoticeFeed({
     api,
     backend,

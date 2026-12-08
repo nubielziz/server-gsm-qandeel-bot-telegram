@@ -15,6 +15,7 @@ import {
   readSecret,
   redactText,
   secretsEqual,
+  updateSchema,
   userTag,
 } from '../src';
 
@@ -234,6 +235,109 @@ describe('telegram api', () => {
       [5, true],
       [6, false],
     ]);
+  });
+});
+
+describe('telegram files', () => {
+  const described = (result: unknown): Response =>
+    new Response(JSON.stringify({ ok: true, result }), { headers: { 'content-type': 'application/json' } });
+
+  /** An API whose `getFile` answers `file` and whose download answers `bytes`; the addresses asked for are recorded. */
+  function files(file: unknown, bytes: number | Error) {
+    const asked: string[] = [];
+    const api = new TelegramApi({
+      token: TOKEN,
+      logger: silent,
+      fetch: ((url: string) => {
+        asked.push(url);
+        if (url.endsWith('/getFile')) return Promise.resolve(described(file));
+        if (bytes instanceof Error) return Promise.reject(bytes);
+        // Sent in pieces, the way a network delivers a file.
+        const piece = new Uint8Array(1000).fill(7);
+        let left = bytes;
+        return Promise.resolve(
+          new Response(
+            new ReadableStream<Uint8Array>({
+              pull(controller) {
+                if (left <= 0) return controller.close();
+                controller.enqueue(piece.subarray(0, Math.min(left, piece.length)));
+                left -= piece.length;
+              },
+            }),
+          ),
+        );
+      }) as unknown as typeof fetch,
+    });
+    return { api, asked };
+  }
+
+  test('a file is downloaded into memory from the file address of the bot', async () => {
+    const { api, asked } = files({ file_id: 'f', file_path: 'voice/file_12.oga', file_size: 2500 }, 2500);
+    const bytes = await api.downloadFile('f', 10_000);
+    expect(bytes.byteLength).toBe(2500);
+    expect(bytes.every((byte) => byte === 7)).toBe(true);
+    expect(asked[1]).toBe(`https://api.telegram.org/file/bot${TOKEN}/voice/file_12.oga`);
+  });
+
+  test('a file larger than allowed is refused: by its stated size before the download, by its counted bytes during it', async () => {
+    const stated = files({ file_path: 'voice/file_1.oga', file_size: 10_001 }, 10_001);
+    const first = (await stated.api.downloadFile('f', 10_000).catch((caught: unknown) => caught)) as TelegramError;
+    expect(first).toBeInstanceOf(TelegramError);
+    expect(first.code).toBe(413);
+    expect(stated.asked).toHaveLength(1);
+
+    // No size, or a false one: the bytes that arrive are what counts.
+    for (const file of [{ file_path: 'voice/file_1.oga' }, { file_path: 'voice/file_1.oga', file_size: 10 }]) {
+      const lying = files(file, 50_000);
+      const error = (await lying.api.downloadFile('f', 10_000).catch((caught: unknown) => caught)) as TelegramError;
+      expect(error.code).toBe(413);
+      expect(error.message).not.toContain(TOKEN);
+    }
+  });
+
+  test('a file path that is not a plain path is never joined to the address', async () => {
+    for (const path of [
+      '../../bot/getMe',
+      'voice/../../x',
+      '/etc/passwd',
+      'voice/a b.oga',
+      'https://evil.example/x',
+      'voice',
+    ]) {
+      const { api, asked } = files({ file_path: path }, 10);
+      const error = (await api.downloadFile('f', 10_000).catch((caught: unknown) => caught)) as TelegramError;
+      expect(error).toBeInstanceOf(TelegramError);
+      expect(error.code).toBe(400);
+      expect(asked).toHaveLength(1);
+    }
+    const none = files({ file_id: 'f' }, 10);
+    expect(((await none.api.downloadFile('f', 10).catch((caught: unknown) => caught)) as TelegramError).code).toBe(400);
+  });
+
+  test('a failed download names no address and no token', async () => {
+    const { api } = files(
+      { file_path: 'voice/file_1.oga' },
+      new TypeError(`fetch failed for https://api.telegram.org/file/bot${TOKEN}/voice/file_1.oga`),
+    );
+    const error = (await api.downloadFile('f', 10_000).catch((caught: unknown) => caught)) as TelegramError;
+    expect(error.code).toBe(0);
+    expect(`${error.message} ${error.stack ?? ''}`).not.toContain(TOKEN);
+    expect(error.message).not.toContain('telegram.org');
+  });
+
+  test('a voice note is read from a message, with only the fields the bot uses', () => {
+    const parsed = updateSchema.parse({
+      update_id: 1,
+      message: {
+        message_id: 2,
+        from: { id: 5, is_bot: false },
+        chat: { id: 5, type: 'private' },
+        date: 1,
+        voice: { file_id: 'abc', file_unique_id: 'u', duration: 4, mime_type: 'audio/ogg', file_size: 9000 },
+      },
+    });
+    expect(parsed.message?.voice).toEqual({ file_id: 'abc', duration: 4, mime_type: 'audio/ogg', file_size: 9000 });
+    expect(parsed.message?.text).toBeUndefined();
   });
 });
 

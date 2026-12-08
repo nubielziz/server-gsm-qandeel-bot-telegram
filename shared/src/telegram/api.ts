@@ -1,5 +1,5 @@
 // The Bot API client: plain HTTPS calls, no SDK. The bot token is part of the URL path, so this file is the only one that
-// builds that URL, and nothing it throws or logs ever holds the URL or the token.
+// builds that URL (calls and file downloads), and nothing it throws or logs ever holds the URL or the token.
 import { z } from 'zod';
 import type { Logger } from '../log';
 import { redactText } from '../log';
@@ -79,6 +79,8 @@ const MAX_RETRY_AFTER_SECONDS = 5;
 export class TelegramApi {
   private readonly fetchFn: typeof fetch;
   private readonly base: string;
+  /** Where files are downloaded from. Like `base` it holds the token: nothing built from it is ever logged or thrown. */
+  private readonly fileBase: string;
   private readonly timeoutMs: number;
   private readonly pacer: Pacer;
   private readonly logger: Logger;
@@ -90,6 +92,7 @@ export class TelegramApi {
     }
     this.fetchFn = options.fetch ?? fetch;
     this.base = `${options.baseUrl ?? 'https://api.telegram.org'}/bot${options.token}/`;
+    this.fileBase = `${options.baseUrl ?? 'https://api.telegram.org'}/file/bot${options.token}/`;
     this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     this.pacer = new Pacer(options.sendsPerSecond ?? 25);
     this.logger = options.logger.child('telegram');
@@ -250,6 +253,99 @@ export class TelegramApi {
       // A press that is too old to answer is not worth failing the handler for.
       this.logger.debug('A button press could not be answered.', { error });
     }
+  }
+
+  /**
+   * Shows "typing…" (or another activity) in a chat for a few seconds, while a slow answer is prepared.
+   *
+   * @param chatId the chat
+   * @param action the activity Telegram shows
+   */
+  async sendChatAction(chatId: number, action: 'typing' = 'typing'): Promise<void> {
+    try {
+      await this.call('sendChatAction', { chat_id: chatId, action });
+    } catch (error) {
+      // Only a courtesy: the answer itself follows.
+      this.logger.debug('A chat action could not be sent.', { error });
+    }
+  }
+
+  /**
+   * Downloads a file a person sent to the bot, into memory, never more than a given size.
+   *
+   * Why: a file is input from outside. Its size is not taken from Telegram's word or from a header: the bytes are counted while they
+   * arrive and the download stops at the limit. The file is never written to disk. The address it is fetched from holds the bot
+   * token, so no error of this method carries the address or the error of `fetch`.
+   *
+   * @param fileId the `file_id` of the file
+   * @param maxBytes the most bytes accepted
+   * @returns the bytes
+   * @throws {TelegramError} `413` when the file is larger than `maxBytes`; `400` for a file path that is not a plain path; otherwise
+   *   what Telegram answered, or code 0 when it was not reached
+   */
+  async downloadFile(fileId: string, maxBytes: number): Promise<Uint8Array> {
+    const method = 'downloadFile';
+    const answer = z
+      .object({ file_path: z.string().min(1).max(512).optional(), file_size: z.number().int().min(0).optional() })
+      .safeParse(await this.call('getFile', { file_id: fileId }));
+    if (!answer.success) throw new TelegramError(method, 0, 'Telegram described the file in an unexpected shape.');
+    const file = answer.data;
+    if (file.file_size !== undefined && file.file_size > maxBytes) {
+      throw new TelegramError(method, 413, 'The file is larger than allowed.');
+    }
+    // Telegram's paths are `voice/file_12.oga`; anything else is not joined to the address.
+    if (
+      file.file_path === undefined ||
+      !/^[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_.-]+)+$/.test(file.file_path) ||
+      file.file_path.includes('..')
+    ) {
+      throw new TelegramError(method, 400, 'Telegram gave no usable file path.');
+    }
+    let response: Response;
+    try {
+      response = await this.fetchFn(`${this.fileBase}${file.file_path}`, {
+        method: 'GET',
+        signal: AbortSignal.timeout(this.timeoutMs),
+        redirect: 'error',
+      });
+    } catch (error) {
+      const kind = error instanceof Error ? error.name : 'network';
+      throw new TelegramError(method, 0, `Telegram could not be reached (${kind}).`);
+    }
+    if (!response.ok || response.body === null) {
+      await response.body?.cancel().catch(() => undefined);
+      throw new TelegramError(
+        method,
+        response.status >= 400 ? response.status : 0,
+        'The file could not be downloaded.',
+      );
+    }
+    const chunks: Uint8Array[] = [];
+    let size = 0;
+    const reader = (response.body as ReadableStream<Uint8Array>).getReader();
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        size += value.byteLength;
+        if (size > maxBytes) {
+          await reader.cancel().catch(() => undefined);
+          throw new TelegramError(method, 413, 'The file is larger than allowed.');
+        }
+        chunks.push(value);
+      }
+    } catch (error) {
+      if (error instanceof TelegramError) throw error;
+      const kind = error instanceof Error ? error.name : 'network';
+      throw new TelegramError(method, 0, `The download stopped (${kind}).`);
+    }
+    const bytes = new Uint8Array(size);
+    let offset = 0;
+    for (const chunk of chunks) {
+      bytes.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    return bytes;
   }
 
   /**

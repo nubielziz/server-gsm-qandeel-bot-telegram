@@ -2,6 +2,7 @@
 
 The two bots run on the server of the backend, as a Compose project of their own (`gsm-bots`) on the backend stack's
 network. They publish no port. `compose.prod.yaml` is the whole definition; `.env.example` lists its values.
+`compose.voice.yaml` adds the user bot's voice search ("Voice search" below) and is used only when that is wanted.
 
 ## Before the first start
 
@@ -63,6 +64,38 @@ backend until a bot reports them delivered.
 
 Deploy the backend release that has the bot routes **before** the bots, and the shop release with the Connect card after
 the user bot runs. Only one copy of each bot may run with its token.
+
+## Voice search
+
+The user bot can search the services from a voice note (`user-bot/README.md`, "Voice search"). It is off until these
+steps are done; the bot then also calls `https://openrouter.ai`.
+
+1. Deploy the backend release that has `GET /bot/v1/users/:telegramUserId/services/search` first. `/find` needs it too.
+2. At OpenRouter make an API key for this bot alone, with a spending limit, and check that the account may use the model
+   (`microsoft/mai-transcribe-2.5`) under its privacy settings.
+3. Put the key in a file, as with the other secrets (in an editor, not on a command line):
+
+   ```sh
+   printf '%s' '<OpenRouter key>' > deploy/secrets/openrouter_api_key
+   sudo chown 1000:1000 deploy/secrets/openrouter_api_key && sudo chmod 0400 deploy/secrets/openrouter_api_key
+   ```
+
+4. For a trial put your own Telegram user id in `VOICE_ONLY_USER_IDS` of `deploy/.env`, then start the user bot with both
+   Compose files:
+
+   ```sh
+   docker compose -f deploy/compose.prod.yaml -f deploy/compose.voice.yaml --env-file deploy/.env up -d --build user-bot
+   ```
+
+   The log says `Voice search is on.` Send the bot a voice note. A refusal of the speech service is one log line with its
+   status and reason (`401`: the key; `402`: no credit; `404`: no provider of the model under `VOICE_DATA_COLLECTION=deny`
+   or the account's privacy settings; `400`: the model does not take this audio).
+
+5. Empty `VOICE_ONLY_USER_IDS` and run the same command to open it to every connected account. Say on the shop's privacy
+   page that voice notes are turned into text by an outside speech service.
+
+From then on every `up` of the user bot names both files; the admin bot is not affected. To switch voice search off, run
+`up -d user-bot` with `compose.prod.yaml` alone.
 
 ## Changing a secret
 

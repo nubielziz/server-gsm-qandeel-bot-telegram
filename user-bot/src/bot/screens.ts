@@ -162,7 +162,7 @@ export function balanceScreen(account: Account, walletUrl: string): Screen {
 }
 
 /** The help text. */
-export function helpScreen(shopUrl: string): Screen {
+export function helpScreen(shopUrl: string, voice = false): Screen {
   return screen(
     text(
       html`<b>Help</b>`,
@@ -176,6 +176,13 @@ export function helpScreen(shopUrl: string): Screen {
       html`/unlink - disconnect this chat from your account`,
       BLANK,
       html`Send an IMEI or an order number at any time to find that order.`,
+      ...(voice
+        ? [
+            BLANK,
+            html`🎙 Send a short voice note in English to search the services by voice, for example “iPhone 14 T-Mobile unlock”.`,
+            html`<i>${TEXT.voiceNotice}</i>`,
+          ]
+        : []),
       BLANK,
       html`The bot never asks for your password or a code from your email.`,
     ),
@@ -317,6 +324,57 @@ export function servicesScreen(
     to === undefined && total > rows.length
       ? text(head, html`Showing the first ${rows.length} of ${total}. Add a word to narrow the search.`)
       : head,
+    keyboard,
+  );
+}
+
+/** The most services one search answer shows: one message of buttons. */
+export const SEARCH_SHOWN = 10;
+
+/**
+ * The answer to a search by typed words or by a voice note: the best matches as buttons, best first.
+ *
+ * @param search `words`: what was typed, or what the speech service heard (text from outside: escaped here like every other
+ *   value); `spoken`: true for a voice note; `notice`: add the line that says where a voice note is sent
+ * @param rows the services found, at this account's prices
+ */
+export function searchScreen(
+  search: { readonly words: string; readonly spoken: boolean; readonly notice?: boolean },
+  rows: readonly ServiceRow[],
+): Screen {
+  const words = truncate(search.words, 160);
+  const head = search.spoken ? html`🎙 I heard: <b>“${words}”</b>` : html`<b>Services matching “${words}”</b>`;
+  const notice = search.notice === true ? [BLANK, html`<i>${TEXT.voiceNotice}</i>`] : [];
+  const browse = [button('All groups', { kind: 'categories', page: 0 }), HOME];
+  if (rows.length === 0) {
+    return screen(
+      text(
+        head,
+        BLANK,
+        search.spoken
+          ? html`No service matched. Say the brand and what you need, for example “Samsung FRP”, or type /find <i>words</i>.`
+          : html`No services found. Try fewer or other words.`,
+        ...notice,
+      ),
+      [browse],
+    );
+  }
+  const shown = rows.slice(0, SEARCH_SHOWN);
+  const keyboard: InlineButton[][] = shown.map((service) => [
+    button(`${truncate(service.name, 38)} · ${formatMoney(service.price, service.currency)}`, {
+      kind: 'service',
+      serviceId: service.id,
+    }),
+  ]);
+  keyboard.push(browse);
+  return screen(
+    text(
+      head,
+      rows.length >= SEARCH_SHOWN
+        ? html`The ${shown.length} best matches. Add a word to narrow the search.`
+        : html`${shown.length === 1 ? '1 service' : `${shown.length} services`}, best match first.`,
+      ...notice,
+    ),
     keyboard,
   );
 }
@@ -594,4 +652,22 @@ export const TEXT = {
   unknown:
     'I did not understand that. Use the menu, /find to search services, or send an IMEI or order number to find an order.',
   working: 'Still working on your order. Wait a few seconds, then press again.',
+  findHint: 'Send /find and a word of the service name, for example: /find iphone',
+  voiceInOrder:
+    'You are filling in an order, so I did not listen to that. Type the answer, or send /cancel to leave the order.',
+  voiceTooMany: 'You sent many voice notes in a short time. Type /find and the words instead, or try again later.',
+  voiceBusy: 'Voice search is busy right now. Type /find and the words instead, or try again in a minute.',
+  voiceFailed: 'I could not listen to that voice note right now. Try again, or type /find and the words.',
+  voiceNothing: 'I could not make out any words. Try again in a quiet place, or type /find and the words.',
+  voiceNotice:
+    'A voice note is turned into text by an outside speech service (OpenRouter). The shop does not keep the recording or the text.',
 } as const;
+
+/**
+ * The note for a voice note that is longer than allowed.
+ *
+ * @param seconds the longest voice note accepted
+ */
+export function voiceTooLong(seconds: number): string {
+  return `Voice notes can be up to ${seconds} seconds. Say only the service you need, for example “Samsung FRP”.`;
+}

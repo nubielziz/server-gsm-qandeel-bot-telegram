@@ -4,6 +4,7 @@ import { TelegramApi, type TelegramUpdate, createLogger } from '@gsm-bots/shared
 import { BackendClient } from '../src/backend/client';
 import { SIGNATURE_HEADER, canonicalText } from '../src/backend/signing';
 import { UserBot } from '../src/bot/bot';
+import { TranscribeError, type TranscribeFailure, type Transcriber } from '../src/voice/transcriber';
 
 export const BOT_TOKEN = '123456789:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
 export const SERVICE_KEY = 'k'.repeat(48);
@@ -87,17 +88,56 @@ export class World {
   failPlacement: 'unreachable' | 'price' | 'funds' | 'validation' | undefined;
   price = service.price;
   now = Date.parse('2026-12-08T10:00:00.000Z');
+  /** What the fake speech service hears in the next voice note, or the way it fails. */
+  heard = 'i need to unlock an iphone';
+  /** Makes the fake speech service fail in a chosen way until it is cleared. */
+  speechFails: TranscribeFailure | undefined;
+  /** The sizes of the recordings the speech service was given. */
+  readonly transcribed: number[] = [];
+  /** The true size of the next voice file on Telegram's side, whatever the message claims. */
+  voiceBytes = 4000;
+  /** The searches the fake backend was asked for. */
+  readonly searches: Array<{ q: string | null; spoken: string | null }> = [];
+  /** How many services a search finds. */
+  found = 1;
+  /** Every line the bot logged, as one text: nothing a person said may be in it. */
+  log = '';
   private updateId = 0;
   readonly bot: UserBot;
 
-  constructor(limits: { userBurst?: number; ordersPerHour?: number; linkAttemptsPerHour?: number } = {}) {
-    const logger = createLogger({ level: 'error', sink: () => undefined });
+  constructor(
+    limits: { userBurst?: number; ordersPerHour?: number; linkAttemptsPerHour?: number } = {},
+    voice:
+      | { maxSeconds?: number; perMinute?: number; perDay?: number; perHourAll?: number; onlyUserIds?: Set<number> }
+      | false = {},
+  ) {
+    const logger = createLogger({
+      level: 'debug',
+      sink: (line) => {
+        this.log += `${line}\n`;
+      },
+    });
+    const transcriber: Transcriber = {
+      transcribe: (audio) => {
+        this.transcribed.push(audio.byteLength);
+        if (this.speechFails !== undefined) return Promise.reject(new TranscribeError(this.speechFails, 500));
+        return Promise.resolve(this.heard);
+      },
+    };
     const api = new TelegramApi({
       token: BOT_TOKEN,
       logger,
       sendsPerSecond: 10_000,
       fetch: ((url: string, init: RequestInit) => {
+        if (url.includes('/file/bot')) {
+          this.telegram.push({ method: 'download', body: { path: url.slice(url.indexOf('/voice/')) } });
+          return Promise.resolve(new Response(new Uint8Array(this.voiceBytes)));
+        }
         const method = url.slice(url.lastIndexOf('/') + 1);
+        if (method === 'getFile') {
+          this.telegram.push({ method, body: JSON.parse(init.body as string) as Record<string, unknown> });
+          return Promise.resolve(Response.json({ ok: true, result: { file_id: 'f', file_path: 'voice/file_1.oga' } }));
+        }
         this.telegram.push({ method, body: JSON.parse(init.body as string) as Record<string, unknown> });
         return Promise.resolve(
           Response.json({
@@ -133,7 +173,36 @@ export class World {
         },
         protectResults: false,
       },
+      ...(voice === false
+        ? {}
+        : {
+            voice: {
+              transcriber,
+              settings: {
+                maxSeconds: voice.maxSeconds ?? 20,
+                perMinute: voice.perMinute ?? 6,
+                perDay: voice.perDay ?? 60,
+                perHourAll: voice.perHourAll ?? 600,
+                ...(voice.onlyUserIds ? { onlyUserIds: voice.onlyUserIds } : {}),
+              },
+            },
+          }),
     });
+  }
+
+  /** Sends a voice note of a person in their private chat and waits until it is handled. */
+  async speak(duration = 4, from = USER, extra: { file_size?: number } = {}): Promise<void> {
+    this.bot.handle({
+      update_id: (this.updateId += 1),
+      message: {
+        message_id: this.updateId,
+        from: { id: from, is_bot: false, first_name: 'Sam' },
+        chat: { id: from, type: 'private' },
+        date: 1,
+        voice: { file_id: `voice-${this.updateId}`, duration, mime_type: 'audio/ogg', ...extra },
+      },
+    });
+    await this.bot.idle();
   }
 
   /** Sends a text message of a person in their private chat and waits until it is handled. */
@@ -290,6 +359,22 @@ export class World {
         ...row
       } = service;
       return Response.json([{ ...row, price: this.price }], { headers: { 'x-total-count': '1' } });
+    }
+    if (rest === 'services/search') {
+      this.searches.push({ q: url.searchParams.get('q'), spoken: url.searchParams.get('spoken') });
+      const {
+        info: _i,
+        minQty: _a,
+        maxQty: _b,
+        qtyOptions: _q,
+        fields: _f,
+        orderable: _o,
+        shopPath: _s,
+        ...row
+      } = service;
+      return Response.json(
+        Array.from({ length: this.found }, (_, index) => ({ ...row, id: service.id + index, price: this.price })),
+      );
     }
     if (rest === `services/${service.id}`)
       return Response.json({ ...service, price: this.price, bulkImeis: !this.retail });
