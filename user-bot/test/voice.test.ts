@@ -145,6 +145,23 @@ describe('a voice note', () => {
     expect(world.searches).toEqual([]);
   });
 
+  test('whose audio is longer than its message says is refused before the transcription, and costs no limit', async () => {
+    const world = new World({}, { perMinute: 1 });
+    world.linked.add(USER);
+    // A scripted client declares five seconds for two minutes of audio: the speech service would bill two minutes.
+    world.voiceSeconds = 120;
+    world.voiceBytes = 0;
+    await world.speak(5);
+    expect(downloads(world)).toBe(1);
+    expect(world.transcribed).toEqual([]);
+    expect(world.searches).toEqual([]);
+    expect(world.last()).toContain('up to 20 seconds');
+    // The refused note spent nothing: a true five-second note in the same minute is heard.
+    world.voiceSeconds = 5;
+    await world.speak(5);
+    expect(world.transcribed).toHaveLength(1);
+  });
+
   test('is limited per person, and for everybody together', async () => {
     const world = new World({}, { perMinute: 2 });
     world.linked.add(USER);
@@ -319,6 +336,17 @@ describe('/find', () => {
     expect(world.last()).toBe(TEXT.findHint);
     await world.say(`/find ${'word '.repeat(100)}`);
     expect(world.searches.at(-1)?.q?.length).toBeLessThanOrEqual(300);
+  });
+
+  test('spends nothing on the paid models for a person whose chat is not connected', async () => {
+    // Voice search open to all and typed searches read by meaning: the case where a stranger could spend the paid steps.
+    const world = new World({}, { typed: true });
+    await world.say('/find hello I need icloud bypass');
+    // The connect screen, and no model was asked: a stranger cannot use up the hourly budget of every customer.
+    expect(world.last()).toContain('Connect');
+    expect(world.interpreted).toEqual([]);
+    expect(world.embedded).toEqual([]);
+    expect(world.searches).toEqual([]);
   });
 });
 

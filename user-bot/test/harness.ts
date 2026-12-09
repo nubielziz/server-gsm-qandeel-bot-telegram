@@ -7,6 +7,7 @@ import { UserBot } from '../src/bot/bot';
 import { ServiceFinder } from '../src/search/finder';
 import { OpenRouterError } from '../src/search/openrouter';
 import { TranscribeError, type TranscribeFailure, type Transcriber } from '../src/voice/transcriber';
+import { oggOpus } from './ogg-fixture';
 
 export const BOT_TOKEN = '123456789:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
 export const SERVICE_KEY = 'k'.repeat(48);
@@ -100,6 +101,10 @@ export class World {
   readonly transcribed: number[] = [];
   /** The true size of the next voice file on Telegram's side, whatever the message claims. */
   voiceBytes = 4000;
+  /** How long the audio of the next voice file really is, whatever the message claims. */
+  voiceSeconds = 4;
+  /** A granule position the next voice file writes on its last page instead of the true one (a lying header). */
+  voiceClaimedGranule: bigint | undefined;
   /** What the fake language model makes of the next sentence; `undefined` when it gives no answer. */
   understood: string[] | undefined = [];
   /** The sentences the language model was given. */
@@ -172,7 +177,12 @@ export class World {
       fetch: ((url: string, init: RequestInit) => {
         if (url.includes('/file/bot')) {
           this.telegram.push({ method: 'download', body: { path: url.slice(url.indexOf('/voice/')) } });
-          return Promise.resolve(new Response(new Uint8Array(this.voiceBytes)));
+          // A file far larger than any voice note is filler: only its size matters (the download is cut before the end).
+          const file =
+            this.voiceBytes > 40_000
+              ? new Uint8Array(this.voiceBytes)
+              : oggOpus(this.voiceSeconds, this.voiceBytes, this.voiceClaimedGranule);
+          return Promise.resolve(new Response(file));
         }
         const method = url.slice(url.lastIndexOf('/') + 1);
         if (method === 'getFile') {

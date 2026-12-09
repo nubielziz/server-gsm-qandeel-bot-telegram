@@ -6,7 +6,9 @@ import { type Action, decode, encode } from '../src/bot/callbacks';
 import { checkAnswer, isImei, matchingOptions } from '../src/bot/fields';
 import { formatMoney, fromUnits, times, toUnits } from '../src/bot/money';
 import { loadConfig } from '../src/config';
+import { opusPacketSamples, opusSeconds } from '../src/voice/ogg';
 import { BOT_TOKEN, IMEI, IMEI_2, SERVICE_KEY } from './harness';
+import { oggOpus } from './ogg-fixture';
 
 const field = (fieldType: ServiceField['fieldType'], extra: Partial<ServiceField> = {}): ServiceField => ({
   key: 'f',
@@ -233,5 +235,36 @@ describe('message layout', () => {
       }
     }
     expect(offenders).toEqual([]);
+  });
+});
+
+describe('the length of an Ogg Opus recording', () => {
+  test('is read from its audio packets', () => {
+    expect(opusSeconds(oggOpus(4))).toBe(4);
+    expect(opusSeconds(oggOpus(120))).toBe(120);
+    // Filler inside the packets changes the size, not the length.
+    expect(opusSeconds(oggOpus(6, 30_000))).toBe(6);
+  });
+
+  test('ignores a granule position that lies about the length', () => {
+    expect(opusSeconds(oggOpus(120, 0, 312n + 5n * 48_000n))).toBe(120);
+  });
+
+  test('counts every packet code and configuration as a decoder does', () => {
+    expect(opusPacketSamples(19 << 3, undefined)).toBe(960); // CELT 20 ms, one frame
+    expect(opusPacketSamples((19 << 3) | 1, undefined)).toBe(1920); // two frames
+    expect(opusPacketSamples((16 << 3) | 3, 0x86)).toBe(6 * 120); // code 3: six frames of 2.5 ms
+    expect(opusPacketSamples(3 << 3, undefined)).toBe(2880); // SILK 60 ms
+    expect(opusPacketSamples(13 << 3, undefined)).toBe(960); // hybrid 20 ms
+  });
+
+  test('is unknown for anything that is not an Ogg Opus stream', () => {
+    expect(opusSeconds(new Uint8Array(4000))).toBeUndefined();
+    expect(opusSeconds(new TextEncoder().encode('OggS but nothing after'))).toBeUndefined();
+    const whole = oggOpus(4);
+    expect(opusSeconds(whole.subarray(0, whole.length - 10))).toBeUndefined();
+    const notOpus = oggOpus(4);
+    notOpus.set(new TextEncoder().encode('Vorbis!!'), 28);
+    expect(opusSeconds(notOpus)).toBeUndefined();
   });
 });

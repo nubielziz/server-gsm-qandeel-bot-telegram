@@ -23,6 +23,7 @@ import { BackendError, type BackendClient, type OrderInput } from '../backend/cl
 import type { Quote, ServiceDetail } from '../backend/schemas';
 import type { Config, VoiceConfig } from '../config';
 import { ServiceFinder } from '../search/finder';
+import { opusSeconds } from '../voice/ogg';
 import { TranscribeError, type Transcriber } from '../voice/transcriber';
 import { type Action, decode } from './callbacks';
 import { MAX_ANSWER_LENGTH, checkAnswer, matchingOptions } from './fields';
@@ -120,6 +121,14 @@ const MAX_SEARCH_WORDS = 300;
  * minute is far under this; a larger file is not a voice note of the allowed length, whatever its `duration` says.
  */
 const MAX_VOICE_BYTES = 1_000_000;
+
+/**
+ * The most bytes downloaded of a voice note of at most `maxSeconds`: Telegram records voice as Opus at a few kilobytes a second, so
+ * eight kilobytes a second plus the headers is generous, and the absolute ceiling stays.
+ */
+function voiceByteCap(maxSeconds: number): number {
+  return Math.min(MAX_VOICE_BYTES, 16_384 + maxSeconds * 8_192);
+}
 /** The most voice notes worked on at the same moment, by all people together. */
 const MAX_VOICE_AT_ONCE = 8;
 /** The most people remembered as having been told where a voice note is sent. */
@@ -617,6 +626,9 @@ export class UserBot {
     const q = words.replace(/\s+/g, ' ').trim().slice(0, MAX_SEARCH_WORDS).trim();
     if (q.length < 2) return this.show(turn, noteScreen(TEXT.findHint));
     const paid = this.finder.reads && this.voiceOpenTo(turn.userId);
+    // Only a connected account that may be used spends the shop's money on the paid steps, as for a voice note (`NOT_LINKED` shows
+    // the connect screen): a stranger must not use up the hourly budget every customer shares.
+    if (paid) await this.deps.backend.account(turn.userId);
     if (paid) void this.deps.api.sendChatAction(turn.chatId);
     const found = await this.finder.find(turn.userId, { text: q, spoken: false, plain: !paid });
     const notice = found.read && this.firstNotice(turn.userId);
@@ -661,7 +673,8 @@ export class UserBot {
     if (voice === undefined || !this.voiceOpenTo(turn.userId)) return this.show(turn, noteScreen(TEXT.textOnly));
     // A spoken word never fills in an order: a wrong IMEI heard is an order for the wrong phone.
     if (this.drafts.get(turn.userId)) return this.show(turn, noteScreen(TEXT.voiceInOrder, false));
-    if (note.duration > voice.settings.maxSeconds || (note.file_size ?? 0) > MAX_VOICE_BYTES) {
+    const byteCap = voiceByteCap(voice.settings.maxSeconds);
+    if (note.duration > voice.settings.maxSeconds || (note.file_size ?? 0) > byteCap) {
       return this.show(turn, noteScreen(voiceTooLong(voice.settings.maxSeconds)));
     }
     // Only a connected account that may be used spends the shop's money on a transcription (`NOT_LINKED` shows the connect screen).
@@ -685,7 +698,22 @@ export class UserBot {
     this.voiceActive += 1;
     try {
       void this.deps.api.sendChatAction(turn.chatId);
-      const audio = await this.deps.api.downloadFile(note.file_id, MAX_VOICE_BYTES);
+      const audio = await this.deps.api.downloadFile(note.file_id, byteCap);
+      // The message's duration is what the sender's app declared; the audio's own packets say how long it is, and that is what
+      // the speech service bills. A note longer than allowed, or a file that is not Ogg Opus, is refused and costs no limit.
+      const seconds = opusSeconds(audio);
+      if (seconds === undefined || seconds > voice.settings.maxSeconds + 1) {
+        this.voiceMinute!.giveBack(key);
+        this.voiceDay!.giveBack(key);
+        this.logger.warn('A voice note was refused by its real length.', {
+          user: turn.tag,
+          readable: seconds !== undefined,
+        });
+        return this.show(
+          turn,
+          noteScreen(seconds === undefined ? TEXT.voiceFailed : voiceTooLong(voice.settings.maxSeconds)),
+        );
+      }
       heard = await voice.transcriber.transcribe(audio);
     } catch (error) {
       if (error instanceof TelegramError) {
