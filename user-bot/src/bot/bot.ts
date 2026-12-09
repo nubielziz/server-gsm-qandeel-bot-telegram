@@ -840,7 +840,8 @@ export class UserBot {
         return this.summarize(turn, { ...draft, quantity: action.quantity });
       }
       case 'confirm': {
-        if (step.type !== 'confirm') return answer(TEXT.staleButton);
+        // Only the Confirm of the summary on screen now: an older summary of this draft (a price change posts a new one) is stale.
+        if (step.type !== 'confirm' || action.nonce !== step.nonce) return answer(TEXT.staleButton);
         return this.place(turn, draft, step.nonce, answer);
       }
     }

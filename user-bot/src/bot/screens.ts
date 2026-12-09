@@ -551,7 +551,9 @@ export function confirmScreen(draft: OrderDraft, walletUrl: string, shopOrigin: 
       [button('✖️ Cancel', { kind: 'abandon' })],
     ]);
   }
-  const keyboard: InlineButton[][] = [[button('✅ Confirm order', { kind: 'confirm', draft: draft.id })]];
+  const keyboard: InlineButton[][] = [
+    [button('✅ Confirm order', { kind: 'confirm', draft: draft.id, nonce: confirmationOf(draft) })],
+  ];
   lines.push(html``);
   if (quote.consent !== null) {
     lines.push(html`<b>By pressing Confirm you declare:</b>`);
@@ -614,6 +616,11 @@ export function insufficientScreen(available: string, total: string, currency: s
   );
 }
 
+/** The nonce of the summary a draft waits on (empty when it is not at its summary: such a button never matches). */
+function confirmationOf(draft: OrderDraft): string {
+  return draft.step.type === 'confirm' ? draft.step.nonce : '';
+}
+
 /** Shown when nobody knows whether the order was placed (no answer from the backend). */
 export function uncertainScreen(draft: OrderDraft): Screen {
   return screen(
@@ -623,7 +630,8 @@ export function uncertainScreen(draft: OrderDraft): Screen {
       html`Press <b>Try again</b>: it is safe, the same order is never placed or charged twice. You can also check My orders first.`,
     ),
     [
-      [button('Try again', { kind: 'confirm', draft: draft.id })],
+      // The same confirmation as the summary: a retry sends the same key, so the order is never placed twice.
+      [button('Try again', { kind: 'confirm', draft: draft.id, nonce: confirmationOf(draft) })],
       [button('📦 My orders', { kind: 'orders', page: 0 })],
       [button('✖️ Cancel', { kind: 'abandon' })],
     ],

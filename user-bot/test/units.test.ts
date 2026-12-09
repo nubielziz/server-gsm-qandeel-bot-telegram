@@ -75,7 +75,7 @@ describe('button data', () => {
     { kind: 'optionPage', draft: 'a1b2c3d4', field: 0, page: 2 },
     { kind: 'skip', draft: 'a1b2c3d4', field: 2 },
     { kind: 'quantity', draft: 'a1b2c3d4', quantity: 5 },
-    { kind: 'confirm', draft: 'a1b2c3d4' },
+    { kind: 'confirm', draft: 'a1b2c3d4', nonce: '0123456789abcdef0123456789abcdef' },
   ];
 
   test('every action survives a round trip and fits Telegram’s 64 bytes', () => {
@@ -98,6 +98,9 @@ describe('button data', () => {
       'o:9999999999999999',
       'ok:XYZ',
       'ok:a1b2c3d4:1',
+      // A Confirm without the nonce of its summary (the older form of the button), or with one of the wrong shape.
+      'ok:a1b2c3d4',
+      'ok:a1b2c3d4:0123456789ABCDEF0123456789ABCDEF',
       'q:a1b2c3d4:0',
       'op:a1b2c3d4:1',
       'zz:1',

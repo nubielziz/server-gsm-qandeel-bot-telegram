@@ -174,6 +174,27 @@ describe('ordering', () => {
     expect(world.placed.size).toBe(1);
   });
 
+  test('the Confirm of a summary that a newer one replaced does nothing: an order is placed only at the price on its own summary', async () => {
+    const world = new World();
+    await toSummary(world);
+    const old = world.buttonData('Confirm order');
+    expect(old).toBeDefined();
+    world.failPlacement = 'price';
+    // The first press meets the new price: a new summary with the new total is posted below the old one.
+    await world.press('Confirm order');
+    expect(world.last()).toContain('Total: <b>12.50 USD</b>');
+    const fresh = world.buttonData('Confirm order');
+    expect(fresh).not.toBe(old);
+    // A second tap of the old summary (queued, or pressed later) must not confirm the new price.
+    const placementsBefore = world.placements().length;
+    await world.pressData(old!);
+    expect(world.placements()).toHaveLength(placementsBefore);
+    expect(world.placed.size).toBe(0);
+    // The new summary's own Confirm places the order.
+    await world.pressData(fresh!);
+    expect(world.placed.size).toBe(1);
+  });
+
   test('too little balance places nothing and points to the shop', async () => {
     const world = new World();
     await toSummary(world);
@@ -287,8 +308,8 @@ describe('ordering', () => {
     await world.press('Skip');
     expect(world.last()).toContain('does not cover this order');
     expect(world.buttonData('Confirm')).toBeUndefined();
-    await world.pressData(`ok:${form}`);
-    expect(world.last()).toContain('Nothing was charged');
+    // A forged Confirm needs the nonce of the summary too, which no button on screen carries: it is a stale button.
+    await world.pressData(`ok:${form}:${'0'.repeat(32)}`);
     expect(world.placements()).toHaveLength(0);
   });
 

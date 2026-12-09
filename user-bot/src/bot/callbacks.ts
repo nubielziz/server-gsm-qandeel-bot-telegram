@@ -14,7 +14,8 @@ export type Action =
   | { readonly kind: 'optionPage'; readonly draft: string; readonly field: number; readonly page: number }
   | { readonly kind: 'skip'; readonly draft: string; readonly field: number }
   | { readonly kind: 'quantity'; readonly draft: string; readonly quantity: number }
-  | { readonly kind: 'confirm'; readonly draft: string };
+  /** `nonce` is the confirmation of one summary: a summary that a newer one replaced cannot confirm the newer one's price. */
+  | { readonly kind: 'confirm'; readonly draft: string; readonly nonce: string };
 
 const SIMPLE = {
   menu: 'm',
@@ -27,7 +28,7 @@ const SIMPLE = {
 } as const;
 
 /**
- * Writes an action as button data (at most 64 bytes; these are far shorter).
+ * Writes an action as button data (at most 64 bytes; the longest, a confirmation, is 44).
  *
  * @param action the action
  * @returns the data
@@ -67,7 +68,7 @@ export function encode(action: Action): string {
     case 'quantity':
       return `q:${action.draft}:${action.quantity}`;
     case 'confirm':
-      return `ok:${action.draft}`;
+      return `ok:${action.draft}:${action.nonce}`;
   }
 }
 
@@ -79,6 +80,11 @@ function count(text: string | undefined): number | undefined {
 /** A database id: a positive whole number of at most fifteen digits. */
 function id(text: string | undefined): number | undefined {
   return text !== undefined && /^[1-9]\d{0,14}$/.test(text) ? Number(text) : undefined;
+}
+
+/** The nonce of one summary's confirmation: 32 hex characters (16 random bytes). */
+function nonceOf(text: string | undefined): string | undefined {
+  return text !== undefined && /^[0-9a-f]{32}$/.test(text) ? text : undefined;
 }
 
 /** The short id of an order draft: eight hex characters. */
@@ -153,7 +159,8 @@ export function decode(data: string): Action | undefined {
     }
     case 'ok': {
       const draft = draftId(a);
-      return draft !== undefined && none(b, c) ? { kind: 'confirm', draft } : undefined;
+      const nonce = nonceOf(b);
+      return draft !== undefined && nonce !== undefined && none(c) ? { kind: 'confirm', draft, nonce } : undefined;
     }
     default:
       return undefined;
