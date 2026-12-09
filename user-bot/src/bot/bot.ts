@@ -41,7 +41,9 @@ import {
   fieldScreen,
   helpScreen,
   insufficientScreen,
+  keptLinkScreen,
   linkRefusedScreen,
+  moveLinkScreen,
   menuScreen,
   noteScreen,
   shopOnlyScreen,
@@ -95,6 +97,19 @@ interface Turn {
 
 /** The shape of a connect code: what the backend issues is 43 base64url characters; anything else is not asked about. */
 const LINK_TOKEN = /^[A-Za-z0-9_-]{32,64}$/;
+/** How long a question to move a connected chat can be answered: the life of the code it holds. */
+const PENDING_MOVE_MS = 10 * 60_000;
+/** The most questions remembered at once (each holds one code); the oldest go first. */
+const MAX_PENDING_MOVES = 10_000;
+
+/** A connect link of another account, held until the person answers the question to move their chat. */
+interface PendingMove {
+  readonly token: string;
+  readonly chatId: number;
+  readonly username?: string;
+  readonly firstName?: string;
+  readonly until: number;
+}
 /** A message that is only digits (an IMEI, an order number), with an optional `#`. */
 const LOOKUP = /^#?(\d{1,17})$/;
 const SEARCH_LIMIT = 10;
@@ -117,6 +132,11 @@ export class UserBot {
   private readonly userLimit: RateLimiter;
   private readonly orderLimit: RateLimiter;
   private readonly linkLimit: RateLimiter;
+  /**
+   * A connect link waiting for the person to say whether to move their connected chat (decision 105 of the backend), by Telegram
+   * user. The code lives ten minutes on the backend; the question as long. Only the person who sent the link can answer it.
+   */
+  private readonly pendingMoves = new Map<number, PendingMove>();
   /** One "too fast" note per person every half minute, so the note itself cannot be used to make the bot spam. */
   private readonly noteLimit: RateLimiter;
   /** Voice notes: per person a minute and a day, and of everybody together an hour (the ceiling of the speech bill). */
@@ -401,8 +421,61 @@ export class UserBot {
       this.logger.info('A chat was connected to an account.', { user: turn.tag, account: claimed.account.id });
       return await this.show(turn, connectedScreen(claimed.account.name));
     } catch (error) {
+      if (error instanceof BackendError && error.code === 'ALREADY_LINKED') {
+        // The chat is connected to another account: nothing moved and the code is not spent. Ask first (decision 105).
+        this.linkLimit.giveBack(key);
+        this.rememberMove(turn.userId, {
+          token,
+          chatId: turn.chatId,
+          ...(from?.username !== undefined ? { username: from.username } : {}),
+          ...(from?.first_name !== undefined ? { firstName: from.first_name } : {}),
+          until: this.now() + PENDING_MOVE_MS,
+        });
+        return this.show(
+          turn,
+          moveLinkScreen(error.problem?.currentAccount ?? 'another account', error.problem?.newAccount ?? 'this link'),
+        );
+      }
       if (error instanceof BackendError && (error.code === 'TOKEN_INVALID' || error.status === 422)) {
         this.logger.warn('A connect link was refused.', { user: turn.tag });
+        return this.show(turn, linkRefusedScreen(this.connectUrl));
+      }
+      throw error;
+    }
+  }
+
+  /** Holds a connect link until its person answers the question to move their chat; the oldest questions go when there are too many. */
+  private rememberMove(userId: number, move: PendingMove): void {
+    const now = this.now();
+    for (const [id, held] of this.pendingMoves) if (held.until <= now) this.pendingMoves.delete(id);
+    this.pendingMoves.delete(userId);
+    while (this.pendingMoves.size >= MAX_PENDING_MOVES) {
+      const oldest = this.pendingMoves.keys().next().value;
+      if (oldest === undefined) break;
+      this.pendingMoves.delete(oldest);
+    }
+    this.pendingMoves.set(userId, move);
+  }
+
+  /** Moves the chat to the account of the held link, after the person pressed Move. */
+  private async moveLink(turn: Turn, answer: (text?: string) => Promise<void>): Promise<void> {
+    const move = this.pendingMoves.get(turn.userId);
+    this.pendingMoves.delete(turn.userId);
+    if (move === undefined || move.until <= this.now() || move.chatId !== turn.chatId) return answer(TEXT.staleButton);
+    try {
+      const claimed = await this.deps.backend.claimLink({
+        token: move.token,
+        telegramUserId: turn.userId,
+        chatId: move.chatId,
+        ...(move.username !== undefined ? { username: move.username } : {}),
+        ...(move.firstName !== undefined ? { firstName: move.firstName } : {}),
+        replace: true,
+      });
+      this.drafts.clear(turn.userId);
+      this.logger.info('A chat was moved to another account.', { user: turn.tag, account: claimed.account.id });
+      return await this.show(turn, connectedScreen(claimed.account.name));
+    } catch (error) {
+      if (error instanceof BackendError && (error.code === 'TOKEN_INVALID' || error.status === 422)) {
         return this.show(turn, linkRefusedScreen(this.connectUrl));
       }
       throw error;
@@ -434,6 +507,11 @@ export class UserBot {
     switch (action.kind) {
       case 'noop':
         return;
+      case 'linkMove':
+        return this.moveLink(turn, answer);
+      case 'linkKeep':
+        this.pendingMoves.delete(turn.userId);
+        return this.show(turn, keptLinkScreen());
       case 'menu':
         this.drafts.clear(turn.userId);
         return this.show(turn, menuScreen(await backend.account(turn.userId), this.deps.config.shop.origin));

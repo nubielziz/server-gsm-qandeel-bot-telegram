@@ -108,6 +108,35 @@ export function connectedScreen(accountName: string): Screen {
   );
 }
 
+/** A button label of at most 60 characters, cut between whole characters (an emoji is never split). */
+function label(words: string): string {
+  return [...words].slice(0, 60).join('');
+}
+
+/**
+ * Asks before a chat that is connected to one account is moved to another (decision 105 of the backend): one tap on someone
+ * else's connect link must not take the chat away from its account.
+ */
+export function moveLinkScreen(currentAccount: string, newAccount: string): Screen {
+  return screen(
+    text(
+      html`⚠️ <b>This chat is already connected</b> to the account <b>${currentAccount}</b>.`,
+      html`This link is for the account <b>${newAccount}</b>.`,
+      BLANK,
+      html`Move this chat only if you made this link yourself in the shop. If someone sent it to you, press Keep.`,
+    ),
+    [
+      [button(label(`Move to ${newAccount}`), { kind: 'linkMove' })],
+      [button(label(`Keep ${currentAccount}`), { kind: 'linkKeep' })],
+    ],
+  );
+}
+
+/** Shown when the person kept the chat's connection. */
+export function keptLinkScreen(): Screen {
+  return screen(html`Nothing changed: this chat stays connected to its account.`, [[HOME]]);
+}
+
 /** Shown when a connect link is unknown, used or too old. */
 export function linkRefusedScreen(connectUrl: string): Screen {
   return screen(

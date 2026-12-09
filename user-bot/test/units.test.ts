@@ -66,6 +66,8 @@ describe('button data', () => {
   const actions: Action[] = [
     { kind: 'menu' },
     { kind: 'noop' },
+    { kind: 'linkMove' },
+    { kind: 'linkKeep' },
     { kind: 'orders', page: 3 },
     { kind: 'order', orderId: 123456 },
     { kind: 'cancelDo', orderId: 9 },

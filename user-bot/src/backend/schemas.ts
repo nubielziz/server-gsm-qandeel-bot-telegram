@@ -247,5 +247,8 @@ export const problemSchema = z.object({
     .optional(),
   listedPrice: money.optional(),
   currentPrice: money.optional(),
+  /** ALREADY_LINKED: the name of the account the chat is connected to, and of the account of the link. */
+  currentAccount: z.string().max(300).optional(),
+  newAccount: z.string().max(300).optional(),
 });
 export type Problem = z.infer<typeof problemSchema>;

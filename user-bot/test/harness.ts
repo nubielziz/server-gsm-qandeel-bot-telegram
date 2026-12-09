@@ -86,6 +86,8 @@ export class World {
   /** Orders placed, by idempotency key. */
   readonly placed = new Map<string, ReturnType<typeof orderRow>[]>();
   nextOrderId = 500;
+  /** The chat is connected to another account: a claim without `replace` is refused with ALREADY_LINKED (decision 105). */
+  linkedElsewhere = false;
   /** Makes the next placement fail in a chosen way. */
   failPlacement: 'unreachable' | 'price' | 'funds' | 'validation' | undefined;
   price = service.price;
@@ -403,8 +405,12 @@ export class World {
   private route(method: string, url: URL, body: unknown, key: string | undefined): Response {
     const path = url.pathname;
     if (method === 'POST' && path === '/bot/v1/links') {
-      const input = body as { token: string; telegramUserId: number };
+      const input = body as { token: string; telegramUserId: number; replace?: boolean };
       if (input.token !== LINK_TOKEN) return this.problem(410, 'TOKEN_INVALID');
+      if (this.linkedElsewhere && input.replace !== true) {
+        return this.problem(409, 'ALREADY_LINKED', { currentAccount: 'Old <Shop>', newAccount: 'Sam <Store>' });
+      }
+      this.linkedElsewhere = false;
       this.linked.add(input.telegramUserId);
       return Response.json({ account: { id: 55, name: 'Sam <Store>', rank: { kind: 'merchant' } } });
     }

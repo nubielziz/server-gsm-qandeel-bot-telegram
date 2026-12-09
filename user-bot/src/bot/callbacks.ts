@@ -4,7 +4,10 @@
 
 /** A press the bot understands. */
 export type Action =
-  | { readonly kind: 'menu' | 'balance' | 'help' | 'unlinkAsk' | 'unlinkDo' | 'abandon' | 'noop' }
+  | {
+      readonly kind:
+        'menu' | 'balance' | 'help' | 'unlinkAsk' | 'unlinkDo' | 'linkMove' | 'linkKeep' | 'abandon' | 'noop';
+    }
   | { readonly kind: 'orders'; readonly page: number }
   | { readonly kind: 'order' | 'cancelAsk' | 'cancelDo'; readonly orderId: number }
   | { readonly kind: 'categories'; readonly page: number }
@@ -23,6 +26,8 @@ const SIMPLE = {
   help: 'h',
   unlinkAsk: 'ul',
   unlinkDo: 'uly',
+  linkMove: 'lm',
+  linkKeep: 'lk',
   abandon: 'x',
   noop: '-',
 } as const;
@@ -40,6 +45,8 @@ export function encode(action: Action): string {
     case 'help':
     case 'unlinkAsk':
     case 'unlinkDo':
+    case 'linkMove':
+    case 'linkKeep':
     case 'abandon':
     case 'noop':
       return SIMPLE[action.kind];

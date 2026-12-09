@@ -83,6 +83,36 @@ describe('connecting', () => {
     expect(world.linked.has(USER)).toBe(false);
   });
 
+  test('a chat connected to another account moves only after the person confirms, and Keep changes nothing', async () => {
+    const world = new World();
+    world.linked.add(USER);
+    world.linkedElsewhere = true;
+    const claims = () => world.backendCalls.filter((call) => call.path === '/bot/v1/links');
+    await world.say(`/start ${LINK_TOKEN}`);
+    // The question names both accounts, escaped; nothing is moved yet.
+    expect(world.last()).toContain('Old &lt;Shop&gt;');
+    expect(world.last()).toContain('Sam &lt;Store&gt;');
+    expect(claims()).toHaveLength(1);
+    expect(claims()[0]!.body).not.toHaveProperty('replace');
+    await world.press('Keep');
+    expect(claims()).toHaveLength(1);
+    expect(world.linkedElsewhere).toBe(true);
+    // The question of a kept link cannot be answered later.
+    await world.pressData('lm');
+    expect(claims()).toHaveLength(1);
+    // Asked again, Move sends the same code with replace: true.
+    await world.say(`/start ${LINK_TOKEN}`);
+    await world.press('Move');
+    expect(claims()).toHaveLength(3);
+    expect(claims()[2]!.body).toMatchObject({ token: LINK_TOKEN, telegramUserId: USER, chatId: USER, replace: true });
+    expect(world.last()).toContain('Connected');
+    // Another person cannot answer this person's question.
+    world.linkedElsewhere = true;
+    await world.say(`/start ${LINK_TOKEN}`);
+    await world.pressData('lm', USER + 1);
+    expect(claims()).toHaveLength(4);
+  });
+
   test('disconnecting asks first, then cuts the access', async () => {
     const world = new World();
     world.linked.add(USER);

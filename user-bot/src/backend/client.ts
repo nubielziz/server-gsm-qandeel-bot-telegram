@@ -126,6 +126,8 @@ export class BackendClient {
     readonly chatId: number;
     readonly username?: string;
     readonly firstName?: string;
+    /** Move a chat that is connected to another account (the person confirmed it). */
+    readonly replace?: boolean;
   }): Promise<z.infer<typeof linkClaimSchema>> {
     return read(linkClaimSchema, await this.json({ method: 'POST', path: '/bot/v1/links', body: input }));
   }
